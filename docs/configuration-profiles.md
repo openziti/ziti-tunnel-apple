@@ -47,6 +47,7 @@ Numbers and booleans can be native plist types (`<integer>`, `<true/>`) or strin
 | `fallbackDnsEnabled` | boolean | `false` | |
 | `fallbackDns` | string | `1.1.1.1` | Required when `fallbackDnsEnabled` is true |
 | `interceptMatchedDns` | boolean | `true` | |
+| `interceptOnly` | boolean | `false` | Intercept services, but host none, whatever the identities may bind. A value that isn't a boolean counts as true. A change saved in the app applies to a running tunnel without a restart, and connections it already accepted keep running. Reinstalling the profile replaces the configuration, which disconnects the tunnel; the new value applies when it reconnects. Older versions ignore it |
 | `lowPowerMode` | boolean | `false` | |
 | `logLevel` | integer | `3` | 0 none, 1 error, 2 warn, 3 info, 4 debug, 5 verbose, 6 trace |
 | `logTlsuv` | boolean | `false` | Apply `logLevel` to TLS logging (otherwise errors only) |
@@ -64,7 +65,10 @@ If a required key is missing or a value is invalid, the tunnel won't start and r
 Without `locked`, a profile's settings can be changed in the app, and the changes stay until the profile is reinstalled. Set `locked` to true to prevent this:
 
 - The app uses the locked configuration even if it already created its own, and removes its own while that one is disconnected.
+- A locked profile with a missing required key or an invalid value is ignored, including its `allowedCAs` and `interceptOnly`: the app keeps using its own configuration and logs a warning.
+- Install one locked profile per device. With more than one, the app uses the connected one, or else the first valid one, whatever their settings.
 - Tunnel settings and log rotation settings are read-only in the app, except proxy credentials.
+- `interceptOnly` is read-only too, so a locked profile that sets it to true keeps the device from hosting services. When such a profile arrives, the app switches the tunnel to it right away, briefly disconnecting if it was connected, as it does for `allowedCAs`, and with the same limits: until the app has seen the profile, the app's own configuration can still be connected from the system's VPN settings, and then it hosts (see [allowed-networks.md](allowed-networks.md)). On iOS, installing the profile turns the connected tunnel off, and it connects on the locked configuration when it's next turned on.
 - Log level changes in the app apply until the tunnel restarts, then revert to the profile's `logLevel`.
 - If the configuration is turned off (e.g., another VPN was used on iOS), it has to be selected again in system VPN settings. The app can't turn it back on.
 

@@ -984,6 +984,20 @@ Gw
                                             <color key="backgroundColor" name="textBackgroundColor" catalog="System" colorSpace="catalog"/>
                                         </textFieldCell>
                                     </textField>
+                                    <switch toolTip="Intercept services, but host none, whatever the identities may bind." horizontalHuggingPriority="750" verticalHuggingPriority="750" baseWritingDirection="leftToRight" alignment="left" translatesAutoresizingMaskIntoConstraints="NO" id="G9X-rS-qgs" userLabel="InterceptOnlySwitch">
+                                        <rect key="frame" x="146" y="46" width="54" height="24"/>
+                                        <connections>
+                                            <action selector="onInterceptOnlyToggle:" target="c8W-la-m0J" id="UZs-Bg-V8i"/>
+                                        </connections>
+                                    </switch>
+                                    <textField toolTip="Intercept services, but host none, whatever the identities may bind." focusRingType="none" horizontalHuggingPriority="251" verticalHuggingPriority="750" translatesAutoresizingMaskIntoConstraints="NO" id="2Fy-Ho-zFs">
+                                        <rect key="frame" x="213" y="50" width="302" height="16"/>
+                                        <textFieldCell key="cell" lineBreakMode="clipping" title="Intercept Only" id="GiA-Zo-gUS">
+                                            <font key="font" metaFont="system"/>
+                                            <color key="textColor" name="labelColor" catalog="System" colorSpace="catalog"/>
+                                            <color key="backgroundColor" name="textBackgroundColor" catalog="System" colorSpace="catalog"/>
+                                        </textFieldCell>
+                                    </textField>
                                     <textField focusRingType="none" horizontalHuggingPriority="251" verticalHuggingPriority="750" translatesAutoresizingMaskIntoConstraints="NO" id="pxL-Mo-d1K">
                                         <rect key="frame" x="122" y="185" width="80" height="16"/>
                                         <textFieldCell key="cell" scrollable="YES" lineBreakMode="clipping" sendsActionOnEndEditing="YES" title="HTTP Proxy:" id="pxC-Mo-a1K">
@@ -1114,6 +1128,11 @@ Gw
                                     <constraint firstItem="d48-wG-Ve4" firstAttribute="centerY" secondItem="wlj-BJ-x5U" secondAttribute="centerY" id="c0A-7m-w3y"/>
                                     <constraint firstItem="6EP-Cs-i5f" firstAttribute="top" secondItem="i3q-fy-Hz3" secondAttribute="bottom" constant="15" id="de5-V5-ZnG"/>
                                     <constraint firstItem="d9z-5h-aKt" firstAttribute="top" secondItem="pxT-Pw-d0S" secondAttribute="bottom" constant="15" id="eiK-rp-qP6"/>
+                                    <constraint firstItem="G9X-rS-qgs" firstAttribute="trailing" secondItem="Ifg-7P-d1D" secondAttribute="centerX" multiplier="0.75" id="ikj-Qc-VOi"/>
+                                    <constraint firstItem="G9X-rS-qgs" firstAttribute="top" secondItem="pxT-Pw-d0S" secondAttribute="bottom" constant="15" id="F71-Xr-c8z"/>
+                                    <constraint firstItem="2Fy-Ho-zFs" firstAttribute="centerY" secondItem="G9X-rS-qgs" secondAttribute="centerY" id="7X1-AP-lWr"/>
+                                    <constraint firstItem="2Fy-Ho-zFs" firstAttribute="leading" secondItem="Ifg-7P-d1D" secondAttribute="centerX" multiplier="0.75" constant="15" id="CyL-HC-o9K"/>
+                                    <constraint firstAttribute="trailing" secondItem="2Fy-Ho-zFs" secondAttribute="trailing" constant="20" id="AxK-zX-Jd2"/>
                                     <constraint firstItem="R5l-fq-71L" firstAttribute="centerY" secondItem="EOS-7b-PVg" secondAttribute="centerY" id="fqQ-tU-hPR"/>
                                     <constraint firstItem="gTn-Nw-Oi3" firstAttribute="centerY" secondItem="d9z-5h-aKt" secondAttribute="centerY" id="gHM-tE-gwe"/>
                                     <constraint firstItem="gTn-Nw-Oi3" firstAttribute="leading" secondItem="Ifg-7P-d1D" secondAttribute="centerX" multiplier="0.75" constant="15" id="hGm-SJ-uZX"/>
@@ -1163,6 +1182,7 @@ Gw
                         <outlet property="interceptMatchedDomainsSwitch" destination="mwG-vo-zOj" id="WiL-BI-3Va"/>
                         <outlet property="ipAddressText" destination="R5l-fq-71L" id="mIr-k5-JMQ"/>
                         <outlet property="lowPowerModeSwitch" destination="d9z-5h-aKt" id="iNr-qb-rgk"/>
+                        <outlet property="interceptOnlySwitch" destination="G9X-rS-qgs" id="TNH-aB-vvk"/>
                         <outlet property="mtuText" destination="veP-3d-Bo2" id="dfH-My-Vb2"/>
                         <outlet property="proxyHostLabel" destination="pxL-Ho-s3T" id="pxO-06-fff"/>
                         <outlet property="proxyHostText" destination="pxT-Ho-s4T" id="pxO-02-bbb"/>

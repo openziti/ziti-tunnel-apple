@@ -97,6 +97,12 @@ class ZitiService : Codable {
         status = ZitiService.Status(Date().timeIntervalSince1970, status: .Available, needsRestart: false)
     }
     
+    /// The type to show: a service it may bind isn't hosted while the tunnel is intercept-only
+    func typeDescription(interceptOnly:Bool) -> String {
+        let type = serviceType ?? .DIAL
+        return type == .BIND && interceptOnly ? "\(type.rawValue) (not hosted)" : type.rawValue
+    }
+
     func postureChecksPassing() -> Bool {
         if let pqs = postureQuerySets {
             for q in pqs {

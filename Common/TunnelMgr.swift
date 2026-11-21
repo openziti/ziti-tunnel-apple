@@ -206,14 +206,26 @@ class TunnelMgr: NSObject {
         return !isLocked(preferred) && managers.contains { targets($0, bid) && isUsableLocked($0) }
     }
 
-    /// The policy of the waiting locked configuration when it restricts networks (`allowedCAs`), nil when it doesn't or
-    /// none waits. It doesn't wait for a disconnect the user can put off: the tunnel restarts on it now. The one the
-    /// switch loads (preferredManager's choice once ours is down), so the policy checked is the one that applies
-    static func lockedPendingPolicy(_ managers:[NETunnelProviderManager], _ preferred:NETunnelProviderManager, _ bid:String) -> CABundlePolicy? {
+    /// The settings of the waiting locked configuration, nil when none waits. The one the switch loads
+    /// (preferredManager's choice once ours is down), so the settings checked are the ones that apply
+    private static func lockedPendingConfig(_ managers:[NETunnelProviderManager], _ preferred:NETunnelProviderManager, _ bid:String) -> ProviderConfigDict? {
         guard !isLocked(preferred), let next = managers.first(where: { targets($0, bid) && isUsableLocked($0) }) else {
             return nil
         }
-        return ProviderConfig.caBundlePolicy((next.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
+        return (next.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+    }
+
+    /// The policy of the waiting locked configuration when it restricts networks (`allowedCAs`), nil when it doesn't or
+    /// none waits
+    static func lockedPendingPolicy(_ managers:[NETunnelProviderManager], _ preferred:NETunnelProviderManager, _ bid:String) -> CABundlePolicy? {
+        return ProviderConfig.caBundlePolicy(lockedPendingConfig(managers, preferred, bid))
+    }
+
+    /// True when a waiting locked configuration doesn't wait for a disconnect the user can put off, and the tunnel
+    /// restarts on it now: it restricts networks (`allowedCAs`) or keeps the device from hosting (`interceptOnly`)
+    static func lockedPendingTakesOverNow(_ managers:[NETunnelProviderManager], _ preferred:NETunnelProviderManager, _ bid:String) -> Bool {
+        guard let conf = lockedPendingConfig(managers, preferred, bid) else { return false }
+        return ProviderConfig.caBundlePolicy(conf) != nil || ProviderConfig.interceptOnly(conf)
     }
 
     /// What to do once the tunnel is down
@@ -262,7 +274,7 @@ class TunnelMgr: NSObject {
                 tpm = preferred
                 self?.lockedPending = TunnelMgr.lockedPending(savedManagers, preferred, bid)
                 pendingPolicy = TunnelMgr.lockedPendingPolicy(savedManagers, preferred, bid)
-                switchToLocked = pendingPolicy != nil
+                switchToLocked = TunnelMgr.lockedPendingTakesOverNow(savedManagers, preferred, bid)
                 
                 TunnelMgr.supersededManagers(savedManagers, preferred, bid).forEach { mgr in
                     let name = mgr.localizedDescription ?? ""
@@ -339,7 +351,7 @@ class TunnelMgr: NSObject {
                     tmgr.tsChangedCallbacks.forEach { cb in cb(tmgr.status) }
 
                     if switchToLocked {
-                        zLog.info("Locked configuration restricts networks, restarting the tunnel on it")
+                        zLog.info("Locked configuration restricts networks or hosting, restarting the tunnel on it")
                         tmgr.restartTunnel()
                     }
                 } else {
@@ -656,6 +668,22 @@ class TunnelMgr: NSObject {
         }
     }
     
+    /// Whether the loaded configuration hosts nothing. The tunnel watches its configuration, so it takes the mode at
+    /// start and on a change
+    var interceptOnly:Bool {
+        return ProviderConfig.interceptOnly((tpm?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
+    }
+
+    static func connectedDescription(interceptOnly:Bool) -> String {
+        return interceptOnly ? "Connected (intercept only)" : "Connected"
+    }
+
+    /// Tells the status listeners again after a saved change they show (the status text says the intercept-only mode)
+    func notifyStatusListeners() {
+        let status = tunnelRestarting ? .reasserting : self.status
+        tsChangedCallbacks.forEach { cb in cb(status) }
+    }
+
     func reassert() {
         guard self.status == .connected else {
             return

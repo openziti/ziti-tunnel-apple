@@ -57,7 +57,8 @@ class ServiceViewController: UITableViewController {
                 cell.detailTextLabel?.text = svc?.name
             } else if indexPath.row == 1 {
                 cell.textLabel?.text = "Service Type"
-                cell.detailTextLabel?.text = svc?.serviceType?.rawValue ?? ZitiService.ServiceType.DIAL.rawValue
+                cell.detailTextLabel?.text = svc?.typeDescription(interceptOnly: TunnelMgr.shared.interceptOnly)
+                    ?? ZitiService.ServiceType.DIAL.rawValue
             } else if indexPath.row == 2 {
                 cell.textLabel?.text = "Protocols"
                 cell.detailTextLabel?.text = svc?.protocols

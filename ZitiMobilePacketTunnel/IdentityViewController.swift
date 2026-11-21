@@ -387,6 +387,8 @@ class MfaEnabledCell : UITableViewCell {
 class IdentityViewController: UITableViewController, MFMailComposeViewControllerDelegate {
     
     weak var tvc:TableViewController?
+    /// The service screen open from this one, if any
+    weak var serviceVc:ServiceViewController?
     var zid:ZitiIdentity?
 
     override func viewDidLoad() {
@@ -867,7 +869,7 @@ class IdentityViewController: UITableViewController, MFMailComposeViewController
                 if let protos = zid.services[indexPath.row].protocols {
                     protoStr = "\(protos)"
                 }
-                var typeStr = zid.services[indexPath.row].serviceType?.rawValue ?? ZitiService.ServiceType.DIAL.rawValue
+                let typeStr = zid.services[indexPath.row].typeDescription(interceptOnly: tvc?.tunnelMgr.interceptOnly ?? false)
                 cell?.detailTextLabel?.text = "[\(typeStr)][\(protoStr)]:\(zid.services[indexPath.row].addresses ?? ""):[\(zid.services[indexPath.row].portRanges ?? "-1")] "
                 
                 let tunnelStatus = tvc?.tunnelMgr.status ?? .disconnected
@@ -898,6 +900,7 @@ class IdentityViewController: UITableViewController, MFMailComposeViewController
     
     override func prepare(for segue: UIStoryboardSegue, sender: Any?) {
         if let svcVc = segue.destination as? ServiceViewController {
+            serviceVc = svcVc
             if let ip = tableView.indexPathForSelectedRow, ip.section == 3 {
                 svcVc.svc = zid?.services[ip.row]
             }
