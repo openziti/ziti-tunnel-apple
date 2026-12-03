@@ -1,5 +1,5 @@
 {
-  "originHash" : "2f300c35edb3edb139f68264d7a91881be895faa8ffbdbd5c3fc2279ef10ea26",
+  "originHash" : "79477d2d34fc9502d5159ccb292a8670f8c28eaf92f929b60cf8ef02209e3cff",
   "pins" : [
     {
       "identity" : "ziti-sdk-swift-dist",
@@ -7,7 +7,7 @@
       "location" : "https://github.com/openziti/ziti-sdk-swift-dist.git",
       "state" : {
         "branch" : "main",
-        "revision" : "21d3de783016f19a04d37adfcac0c6a5aa64b0e6"
+        "revision" : "dd62a4e3b6f88b3e6b5b6873648b8056c90e5c2e"
       }
     }
   ],
