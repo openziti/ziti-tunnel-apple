@@ -26,7 +26,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     var appLogLevel:ZitiLog.LogLevel?
     let netMon = NWPathMonitor()
     let netMonQueue = DispatchQueue(label: "io.netfoundry.ZitiPacketTunnel.netMon")
+    // touched only on netMonQueue
     var lastPathStatus:Network.NWPath.Status?
+    var pendingNetworkRestoredNudge:DispatchWorkItem?
+    var netMonStopped = false
     var zitiTunnel:ZitiTunnel?
     var zitiTunnelDelegate:ZitiTunnelDelegate?
     var writeLock = NSLock()
@@ -275,6 +278,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
     
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        stopNetworkMonitor()
         zitiTunnelDelegate?.shuttingDown()
         
         let dumpStr = dumpZitis()
@@ -413,8 +417,15 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     func startNetworkMonitor() {
         netMon.pathUpdateHandler = { path in
             self.logNetworkPath(path)
+            guard !self.netMonStopped else { return }
             let prevStatus = self.lastPathStatus
             self.lastPathStatus = path.status
+
+            // a pending nudge is stale once the path changes: the network went away again, or a newer nudge replaces it
+            if path.status != .satisfied || (prevStatus != nil && prevStatus != .satisfied) {
+                self.pendingNetworkRestoredNudge?.cancel()
+                self.pendingNetworkRestoredNudge = nil
+            }
 
             if path.status == .satisfied {
                 if let upstreamDns = self.getUpstreamDns() {
@@ -431,18 +442,30 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 if let prev = prevStatus, prev != .satisfied {
                     let delay = Double.random(in: 0...5)
                     zLog.info("Network path became satisfied (was \(prev)), authenticating in \(String(format: "%.2f", delay))s")
-                    self.netMonQueue.asyncAfter(deadline: .now() + delay) {
-                        // nothing to do if the network went away again in the meantime
-                        guard self.lastPathStatus == .satisfied else { return }
+                    let nudge = DispatchWorkItem {
+                        self.pendingNetworkRestoredNudge = nil
                         self.zitiTunnel?.perform {
                             self.zitiTunnelDelegate?.onNetworkRestored()
                         }
                     }
+                    self.pendingNetworkRestoredNudge = nudge
+                    self.netMonQueue.asyncAfter(deadline: .now() + delay, execute: nudge)
                 }
             }
         }
         // serial queue so lastPathStatus is only touched by one update at a time
         netMon.start(queue: netMonQueue)
+    }
+
+    // Stop reacting to path updates and drop a pending network-restored nudge. Runs before shutdown is queued on the
+    // loop, so no nudge (or other path-update work) reaches the loop after the Ziti contexts start shutting down.
+    func stopNetworkMonitor() {
+        netMonQueue.sync {
+            self.netMonStopped = true
+            self.pendingNetworkRestoredNudge?.cancel()
+            self.pendingNetworkRestoredNudge = nil
+        }
+        netMon.cancel()
     }
     
     func logNetworkPath(_ path:Network.NWPath) {

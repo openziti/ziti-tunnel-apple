@@ -681,6 +681,7 @@ class ZitiTunnelDelegate: NSObject, CZiti.ZitiTunnelProvider {
     // authenticated, authenticating, or waiting for an MFA code or external login, and sends no posture data (unlike
     // reporting "woken", which could set off MFA-on-wake checks).
     func onNetworkRestored() {
+        guard !tunnelShuttingDown else { return }
         allZitis.forEach { z in
             guard let tzid = zidToTzid(z.id.id), tzid.isEnabled, z.isEnabled() else { return }
             zLog.debug("Network restored: authenticating \(tzid.name) if it's waiting to retry")
