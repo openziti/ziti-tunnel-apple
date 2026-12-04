@@ -23,15 +23,6 @@ class AboutWindowController: NSWindowController, NSWindowDelegate {
 
     private var licensesWindow:NSWindow?
 
-    private static func infoUrl(_ key:String) -> URL? {
-        guard let str = Bundle.main.object(forInfoDictionaryKey: key) as? String,
-              let url = URL(string: str), url.scheme?.hasPrefix("http") ?? false else {
-            zLog.error("Invalid \(key)")
-            return nil
-        }
-        return url
-    }
-
     private init() {
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: true)
         window.title = "About \(Version.appName)"
@@ -201,11 +192,11 @@ class AboutWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func openPrivacyPolicy(_ sender: Any?) {
-        if let url = AboutWindowController.infoUrl("PRIVACY_POLICY_URL") { NSWorkspace.shared.open(url) }
+        if let url = Version.infoUrl("PRIVACY_POLICY_URL") { NSWorkspace.shared.open(url) }
     }
 
     @objc func openTerms(_ sender: Any?) {
-        if let url = AboutWindowController.infoUrl("TERMS_URL") { NSWorkspace.shared.open(url) }
+        if let url = Version.infoUrl("TERMS_URL") { NSWorkspace.shared.open(url) }
     }
 
     @objc func showLicenses(_ sender: Any?) {
@@ -223,8 +214,15 @@ class AboutWindowController: NSWindowController, NSWindowDelegate {
                 tv.textContainerInset = NSSize(width: 12, height: 12)
                 if let url = Bundle.main.url(forResource: "Credits", withExtension: "rtf"),
                    let str = try? NSAttributedString(url: url, options: [:], documentAttributes: nil) {
-                    tv.textStorage?.setAttributedString(str)
-                    tv.textColor = .textColor // rtf is black; follow light/dark appearance
+                    // rtf text is black; follow light/dark appearance, leaving links alone
+                    let text = NSMutableAttributedString(attributedString: str)
+                    let all = NSRange(location: 0, length: text.length)
+                    text.enumerateAttribute(.link, in: all) { link, range, _ in
+                        if link == nil {
+                            text.addAttribute(.foregroundColor, value: NSColor.textColor, range: range)
+                        }
+                    }
+                    tv.textStorage?.setAttributedString(text)
                 } else {
                     zLog.error("Unable to load Credits.rtf")
                     tv.string = "Unable to load third party licenses."
@@ -235,6 +233,13 @@ class AboutWindowController: NSWindowController, NSWindowDelegate {
             licensesWindow = window
         }
         licensesWindow?.makeKeyAndOrderFront(self)
+    }
+
+    // MARK: - NSWindowDelegate
+
+    /// The licenses window is opened from About, so it goes away with it
+    func windowWillClose(_ notification: Notification) {
+        licensesWindow?.close()
     }
 }
 

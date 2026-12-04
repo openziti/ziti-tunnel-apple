@@ -19,22 +19,6 @@ import SafariServices
 
 class AboutViewController: UITableViewController {
     
-    static var privacyUrl:String {
-        guard let str = Bundle.main.object(forInfoDictionaryKey: "PRIVACY_POLICY_URL") else {
-            zLog.error("Invalid PRIVACY_POLICY_URL")
-            return ""
-        }
-        return "\(str)"
-    }
-    
-    static var termsUrl:String {
-        guard let str = Bundle.main.object(forInfoDictionaryKey: "TERMS_URL") else {
-            zLog.error("Invalid TERMS_URL")
-            return ""
-        }
-        return "\(str)"
-    }
-
     private enum Link: Int, CaseIterable {
         case privacy, terms, notices
         
@@ -72,7 +56,7 @@ class AboutViewController: UITableViewController {
     }
     
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return section < infoSections.count ? infoSections[section].title : nil
+        return section < infoSections.count ? infoSections[section].title : "Legal"
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -100,8 +84,8 @@ class AboutViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard indexPath.section == linksSection else { return }
         switch Link(rawValue: indexPath.row) {
-        case .privacy: showUrl(AboutViewController.privacyUrl)
-        case .terms: showUrl(AboutViewController.termsUrl)
+        case .privacy: showUrl("PRIVACY_POLICY_URL")
+        case .terms: showUrl("TERMS_URL")
         case .notices:
             if let vc = UIStoryboard.init(name: "Main", bundle: Bundle.main).instantiateViewController(withIdentifier: "NOTICES_VC") as? NoticesViewController {
                 navigationController?.pushViewController(vc, animated: true)
@@ -110,8 +94,8 @@ class AboutViewController: UITableViewController {
         }
     }
     
-    private func showUrl(_ str:String) {
-        guard let url = URL(string: str), url.scheme?.hasPrefix("http") ?? false else { return }
+    private func showUrl(_ infoKey:String) {
+        guard let url = Version.infoUrl(infoKey) else { return }
         present(SFSafariViewController(url: url), animated: true)
     }
     

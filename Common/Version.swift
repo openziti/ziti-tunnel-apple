@@ -45,14 +45,27 @@ class Version {
         return Bundle.main.infoDictionary?[kCFBundleNameKey as String] as? String ?? "Ziti"
     }
     
+    /// http(s) URL from an Info.plist key, or nil (logged) if it's missing or a placeholder like "http://..."
+    static func infoUrl(_ key:String) -> URL? {
+        guard let str = Bundle.main.object(forInfoDictionaryKey: key) as? String,
+              let url = URL(string: str),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host, host.contains("."), host.contains(where: { $0.isLetter || $0.isNumber }) else {
+            zLog.error("Invalid \(key)")
+            return nil
+        }
+        return url
+    }
+    
     typealias Item = (name:String, version:String)
     
     /// Versions of the OpenZiti libraries the app is built with
     static var zitiItems:[Item] {
         let v = Ziti.versions
         var cSdk = trimV(v.cSdk.version)
-        if !v.cSdk.revision.isEmpty {
-            cSdk += " (\(shortRevision(v.cSdk.revision)))"
+        let rev = shortRevision(v.cSdk.revision)
+        if !cSdk.isEmpty && !rev.isEmpty {
+            cSdk += " (\(rev))"
         }
         return [
             ("ziti-sdk-swift", trimV(v.swiftSdk)),
@@ -95,7 +108,7 @@ class Version {
     /// git-describe style "gabc1234" -> "abc1234"
     private static func shortRevision(_ rev:String) -> String {
         var r = Substring(rev)
-        if r.hasPrefix("g"), r.dropFirst().allSatisfy({ $0.isHexDigit }) {
+        if r.count > 1, r.hasPrefix("g"), r.dropFirst().allSatisfy({ $0.isHexDigit }) {
             r = r.dropFirst()
         }
         return String(r.prefix(10))
