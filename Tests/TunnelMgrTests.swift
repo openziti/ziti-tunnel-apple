@@ -23,15 +23,17 @@ class TunnelMgrTests: XCTestCase {
 
     let bid = "org.openziti.test.ptp"
 
-    func makeManager(_ providerBundleId:String?, _ name:String, locked:Bool = false, allowedCAs:[String]? = nil) -> NETunnelProviderManager {
+    func makeManager(_ providerBundleId:String?, _ name:String, locked:Bool = false, allowedCAs:[String]? = nil,
+                     interceptOnly:Any? = nil) -> NETunnelProviderManager {
         let mgr = NETunnelProviderManager()
         if let providerBundleId = providerBundleId {
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = providerBundleId
-            if locked || allowedCAs != nil {
+            if locked || allowedCAs != nil || interceptOnly != nil {
                 var conf = ProviderConfig().createDictionary()
                 if locked { conf[ProviderConfig.LOCKED_KEY] = true }
                 if let allowedCAs = allowedCAs { conf[ProviderConfig.ALLOWED_CAS_KEY] = allowedCAs }
+                if let interceptOnly = interceptOnly { conf[ProviderConfig.INTERCEPT_ONLY_KEY] = interceptOnly }
                 proto.providerConfiguration = conf
             }
             mgr.protocolConfiguration = proto
@@ -148,6 +150,52 @@ class TunnelMgrTests: XCTestCase {
         XCTAssertNil(TunnelMgr.lockedPendingPolicy([other, ours], ours, bid))
     }
 
+    func testLockedPendingTakesOverNow_whenRestrictingNetworksOrHosting() {
+        // An admin's "never host" can't wait for the user to disconnect either, so a running tunnel can't keep hosting
+        let fp = String(repeating: "ab", count: 32)
+        let ours = makeManager(bid, "ours")
+        let restricting = makeManager(bid, "restricting", locked: true, allowedCAs: [fp])
+        let interceptOnly = makeManager(bid, "interceptOnly", locked: true, interceptOnly: true)
+        let notABool = makeManager(bid, "notABool", locked: true, interceptOnly: "bogus")
+        let hosting = makeManager(bid, "hosting", locked: true, interceptOnly: false)
+        let locked = makeManager(bid, "locked", locked: true)
+        XCTAssertTrue(TunnelMgr.lockedPendingTakesOverNow([restricting, ours], ours, bid))
+        XCTAssertTrue(TunnelMgr.lockedPendingTakesOverNow([interceptOnly, ours], ours, bid))
+        XCTAssertTrue(TunnelMgr.lockedPendingTakesOverNow([ours, interceptOnly, locked], ours, bid))
+        XCTAssertFalse(TunnelMgr.lockedPendingTakesOverNow([ours, locked, interceptOnly], ours, bid),
+                       "the switch loads the first locked one, which hosts")
+        XCTAssertTrue(TunnelMgr.lockedPendingTakesOverNow([notABool, ours], ours, bid), "not a boolean reads as on")
+        XCTAssertFalse(TunnelMgr.lockedPendingTakesOverNow([hosting, ours], ours, bid), "waits for a disconnect")
+        XCTAssertFalse(TunnelMgr.lockedPendingTakesOverNow([locked, ours], ours, bid), "waits for a disconnect")
+        XCTAssertFalse(TunnelMgr.lockedPendingTakesOverNow([interceptOnly, ours], interceptOnly, bid), "already in use")
+        XCTAssertFalse(TunnelMgr.lockedPendingTakesOverNow([ours], ours, bid))
+    }
+
+    // either setting is enough, and one off doesn't cancel the other
+    func testLockedPendingTakesOverNow_bothSettings() {
+        let fp = String(repeating: "ab", count: 32)
+        let ours = makeManager(bid, "ours")
+        let both = makeManager(bid, "both", locked: true, allowedCAs: [fp], interceptOnly: true)
+        let restrictingHosting = makeManager(bid, "restrictingHosting", locked: true, allowedCAs: [fp], interceptOnly: false)
+        let restrictingNotABool = makeManager(bid, "restrictingNotABool", locked: true, allowedCAs: [fp], interceptOnly: "bogus")
+        XCTAssertTrue(TunnelMgr.lockedPendingTakesOverNow([both, ours], ours, bid))
+        XCTAssertNotNil(TunnelMgr.lockedPendingPolicy([both, ours], ours, bid))
+        XCTAssertTrue(TunnelMgr.lockedPendingTakesOverNow([restrictingHosting, ours], ours, bid))
+        XCTAssertTrue(TunnelMgr.lockedPendingTakesOverNow([restrictingNotABool, ours], ours, bid))
+    }
+
+    func testLockedPendingTakesOverNow_ignoresUnusableOrUnlocked() {
+        let ours = makeManager(bid, "ours")
+        let unlocked = makeManager(bid, "unlocked", interceptOnly: true)
+        let invalid = makeManager(bid, "invalid")
+        (invalid.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration =
+            [ProviderConfig.LOCKED_KEY: true, ProviderConfig.INTERCEPT_ONLY_KEY: true]
+        let other = makeManager("org.example.other", "other", locked: true, interceptOnly: true)
+        XCTAssertFalse(TunnelMgr.lockedPendingTakesOverNow([unlocked, ours], ours, bid))
+        XCTAssertFalse(TunnelMgr.lockedPendingTakesOverNow([invalid, ours], ours, bid))
+        XCTAssertFalse(TunnelMgr.lockedPendingTakesOverNow([other, ours], ours, bid))
+    }
+
     func testSupersededManagers_keepsActive() {
         let ours = makeManager(bid, "ours")
         let locked = makeManager(bid, "locked", locked: true)
@@ -257,5 +305,25 @@ class TunnelMgrTests: XCTestCase {
         XCTAssertFalse(TunnelMgr.isBlocked(zid, allowsA, pendingLocked: allowsB, cache: &cache))
         XCTAssertEqual(cache, [CAFixtures.rootB: false], "cached by CA bundle")
         XCTAssertFalse(TunnelMgr.isBlocked(zid, nil, pendingLocked: nil, cache: &cache), "no policy blocks nothing")
+    }
+
+    func testConnectedDescription() {
+        XCTAssertEqual(TunnelMgr.connectedDescription(interceptOnly: false), "Connected")
+        XCTAssertEqual(TunnelMgr.connectedDescription(interceptOnly: true), "Connected (intercept only)")
+    }
+
+    // a restart shows as reasserting, as tunnelStatusDidChange reports it
+    func testNotifyStatusListeners_tellsThemTheShownStatus() {
+        let tmgr = TunnelMgr.shared
+        let (callbacks, restarting) = (tmgr.tsChangedCallbacks, tmgr.tunnelRestarting)
+        defer { (tmgr.tsChangedCallbacks, tmgr.tunnelRestarting) = (callbacks, restarting) }
+        var told:[NEVPNStatus] = []
+        tmgr.tsChangedCallbacks = [{ told.append($0) }]
+
+        tmgr.tunnelRestarting = false
+        tmgr.notifyStatusListeners()
+        tmgr.tunnelRestarting = true
+        tmgr.notifyStatusListeners()
+        XCTAssertEqual(told, [tmgr.status, .reasserting])
     }
 }

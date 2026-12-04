@@ -15,6 +15,7 @@
 //
 
 import XCTest
+import NetworkExtension
 @testable import Ziti_Desktop_Edge
 
 class ProviderConfigTests: XCTestCase {
@@ -291,6 +292,7 @@ class ProviderConfigTests: XCTestCase {
             ProviderConfig.FALLBACK_DNS_ENABLED_KEY: true,
             ProviderConfig.FALLBACK_DNS_KEY: "9.9.9.9",
             ProviderConfig.INTERCEPT_MATCHED_DNS_KEY: false,
+            ProviderConfig.INTERCEPT_ONLY_KEY: true,
             ProviderConfig.LOW_POWER_MODE_KEY: true,
             ProviderConfig.LOG_ROTATE_DAILY_KEY: false,
             ProviderConfig.LOG_ROTATE_COUNT_KEY: 7,
@@ -310,6 +312,7 @@ class ProviderConfigTests: XCTestCase {
         XCTAssertTrue(pc.fallbackDnsEnabled)
         XCTAssertEqual(pc.fallbackDns, "9.9.9.9")
         XCTAssertFalse(pc.interceptMatchedDns)
+        XCTAssertTrue(pc.interceptOnly)
         XCTAssertTrue(pc.lowPowerMode)
         XCTAssertFalse(pc.logRotateDaily)
         XCTAssertEqual(pc.logRotateCount, 7)
@@ -346,6 +349,7 @@ class ProviderConfigTests: XCTestCase {
         original.fallbackDnsEnabled = true
         original.fallbackDns = "8.8.8.8"
         original.interceptMatchedDns = false
+        original.interceptOnly = true
         original.lowPowerMode = true
         original.logLevel = 5
         original.logTlsuv = true
@@ -366,6 +370,63 @@ class ProviderConfigTests: XCTestCase {
         XCTAssertFalse(ProviderConfig.isLocked([ProviderConfig.LOCKED_KEY: "bogus"]))
         XCTAssertTrue(ProviderConfig.isLocked([ProviderConfig.LOCKED_KEY: true]))
         XCTAssertTrue(ProviderConfig.isLocked([ProviderConfig.LOCKED_KEY: "true"]))
+    }
+
+    // a configuration from before the setting, or a profile that doesn't set it, hosts as before
+    func testInterceptOnly_offUnlessSet() {
+        XCTAssertFalse(ProviderConfig.interceptOnly(nil))
+        XCTAssertFalse(ProviderConfig.interceptOnly([:]))
+        XCTAssertFalse(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: false]))
+        XCTAssertFalse(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: "false"]))
+        XCTAssertTrue(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: true]))
+        XCTAssertTrue(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: "true"]))
+        // the profile conventions: numbers, and strings in any case
+        for value:Any in [NSNumber(value: 0), "FALSE", "No", "0"] {
+            XCTAssertFalse(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: value]), "\(value)")
+        }
+        for value:Any in [NSNumber(value: 1), NSNumber(value: 2), "TRUE", "yes", "1"] {
+            XCTAssertTrue(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: value]), "\(value)")
+        }
+        let pc = ProviderConfig()
+        XCTAssertNil(pc.parseDictionary(validBaseConfig()))
+        XCTAssertFalse(pc.interceptOnly)
+    }
+
+    // a mistake in a profile must not let the device host
+    func testInterceptOnly_onWhenNotABoolean() {
+        XCTAssertTrue(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: "bogus"]))
+        XCTAssertTrue(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: "on"]))
+        for value:Any in ["", " false", ["false"], [:] as [String:Any], NSNull()] {
+            XCTAssertTrue(ProviderConfig.interceptOnly([ProviderConfig.INTERCEPT_ONLY_KEY: value]), "\(value)")
+        }
+        var conf = validBaseConfig()
+        conf[ProviderConfig.INTERCEPT_ONLY_KEY] = "on"
+        let pc = ProviderConfig()
+        XCTAssertNil(pc.parseDictionary(conf))
+        XCTAssertTrue(pc.interceptOnly)
+    }
+
+    // a change notice without a configuration to read keeps the running mode, rather than turn hosting on
+    func testInterceptOnlyOf_nilWhenNotReadable() {
+        XCTAssertNil(ProviderConfig.interceptOnly(of: nil))
+        XCTAssertNil(ProviderConfig.interceptOnly(of: NEVPNProtocolIKEv2()))
+        let proto = NETunnelProviderProtocol()
+        XCTAssertNil(ProviderConfig.interceptOnly(of: proto))
+        proto.providerConfiguration = [:]
+        XCTAssertEqual(ProviderConfig.interceptOnly(of: proto), false)
+        proto.providerConfiguration = [ProviderConfig.INTERCEPT_ONLY_KEY: true]
+        XCTAssertEqual(ProviderConfig.interceptOnly(of: proto), true)
+        proto.providerConfiguration = [ProviderConfig.INTERCEPT_ONLY_KEY: "bogus"]
+        XCTAssertEqual(ProviderConfig.interceptOnly(of: proto), true)
+    }
+
+    // at start there's no mode to keep, so the tunnel uses the one it read when it loaded the configuration
+    func testInterceptOnlyOf_fallbackWhenNotReadable() {
+        XCTAssertEqual(ProviderConfig.interceptOnly(of: nil, fallback: true), true)
+        XCTAssertEqual(ProviderConfig.interceptOnly(of: NETunnelProviderProtocol(), fallback: true), true)
+        let proto = NETunnelProviderProtocol()
+        proto.providerConfiguration = [ProviderConfig.INTERCEPT_ONLY_KEY: false]
+        XCTAssertEqual(ProviderConfig.interceptOnly(of: proto, fallback: true), false, "a readable configuration wins")
     }
 
     func testCreateDictionary_neverLocked() {

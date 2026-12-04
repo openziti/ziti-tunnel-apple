@@ -18,12 +18,8 @@ import UIKit
 import NetworkExtension
 import CZiti
 
-protocol CellResettable {
-    func reset()
-}
-class LowPowerModeCell: UITableViewCell, CellResettable {
+class LowPowerModeCell: UITableViewCell {
     weak var tsvc:TunnelSettingsViewController?
-    var origValue = false
     var requiresRestart = false
     
     @IBOutlet weak var lowPowerSwitch: UISwitch!
@@ -38,19 +34,13 @@ class LowPowerModeCell: UITableViewCell, CellResettable {
     func setup(_ tsvc:TunnelSettingsViewController, _ value:Bool, _ requiresRestart:Bool, _ onChanged: @escaping (Bool)->Void) {
         self.tsvc = tsvc
         self.lowPowerSwitch.isOn = value
-        self.origValue = value
         self.requiresRestart = requiresRestart
         self.onChanged = onChanged
     }
-    
-    func reset() {
-        lowPowerSwitch.isOn = origValue
-    }
 }
 
-class ProxyModeCell: UITableViewCell, CellResettable {
+class ProxyModeCell: UITableViewCell {
     weak var tsvc: TunnelSettingsViewController?
-    var origIndex = 0
 
     let segmentedControl: UISegmentedControl = {
         let sc = UISegmentedControl(items: ["No Proxy", "Manual", "System"])
@@ -86,18 +76,61 @@ class ProxyModeCell: UITableViewCell, CellResettable {
     func setup(_ tsvc: TunnelSettingsViewController, _ index: Int, _ onChanged: @escaping (Int) -> Void) {
         self.tsvc = tsvc
         self.segmentedControl.selectedSegmentIndex = index
-        self.origIndex = index
         self.onChanged = onChanged
-    }
-
-    func reset() {
-        segmentedControl.selectedSegmentIndex = origIndex
     }
 }
 
-class TunnelSettingsCell: UITableViewCell, CellResettable {
+/// Switched in the running tunnel on save, with no restart
+class InterceptOnlyCell: UITableViewCell {
+    weak var tsvc: TunnelSettingsViewController?
+    let toggle: UISwitch = {
+        let toggle = UISwitch()
+        toggle.translatesAutoresizingMaskIntoConstraints = false
+        return toggle
+    }()
+    private let label: UILabel = {
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = "Intercept Only"
+        return label
+    }()
+    var onChanged: ((Bool) -> Void)?
+
+    // laid out like the switch rows in the storyboard (LOG_TLSUV_CELL): the switch, then its label
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+        contentView.addSubview(toggle)
+        contentView.addSubview(label)
+        NSLayoutConstraint.activate([
+            toggle.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            toggle.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            toggle.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            label.leadingAnchor.constraint(equalTo: toggle.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
+        ])
+        toggle.addTarget(self, action: #selector(switchChanged), for: .valueChanged)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc func switchChanged() {
+        tsvc?.resetBtn?.isEnabled = true
+        onChanged?(toggle.isOn)
+    }
+
+    func setup(_ tsvc: TunnelSettingsViewController, _ value: Bool, _ onChanged: @escaping (Bool) -> Void) {
+        self.tsvc = tsvc
+        self.toggle.isOn = value
+        self.onChanged = onChanged
+    }
+}
+
+class TunnelSettingsCell: UITableViewCell {
     weak var tsvc:TunnelSettingsViewController?
-    var origValue:String?
     var requiresRestart = false
     
     @IBOutlet weak var label: UILabel!
@@ -113,14 +146,9 @@ class TunnelSettingsCell: UITableViewCell, CellResettable {
     func setup(_ tsvc:TunnelSettingsViewController, _ label:String, _ value:String, _ requiresRestart:Bool, _ onChanged: @escaping (String)->Void) {
         self.tsvc = tsvc
         self.label.text = label
-        self.origValue = value
         self.value.text = value
         self.requiresRestart = requiresRestart
         self.onChanged = onChanged
-    }
-    
-    func reset() {
-        self.value.text = self.origValue
     }
 }
 
@@ -137,6 +165,7 @@ class TunnelSettingsViewController: UITableViewController {
     var mtu:String = "0"
     var dns:String = "0.0.0.0"
     var lowPowerMode = true
+    var interceptOnly = false
 
     var proxyModeIndex = 0  // 0=none, 1=manual, 2=system
     var proxyHost = ""
@@ -145,15 +174,42 @@ class TunnelSettingsViewController: UITableViewController {
     var proxyPassword = ""
     var previousProxyHost = ""
     var previousProxyPort: UInt16 = 0
-    
+
+    /// The settings this screen edits
+    private struct Values {
+        var ip, mask, mtu, dns:String
+        var lowPowerMode, interceptOnly:Bool
+        var proxyModeIndex:Int
+        var proxyHost, proxyPort, proxyUsername, proxyPassword:String
+    }
+
+    private var values:Values {
+        get {
+            return Values(ip: ip, mask: mask, mtu: mtu, dns: dns, lowPowerMode: lowPowerMode, interceptOnly: interceptOnly,
+                          proxyModeIndex: proxyModeIndex, proxyHost: proxyHost, proxyPort: proxyPort,
+                          proxyUsername: proxyUsername, proxyPassword: proxyPassword)
+        }
+        set {
+            (ip, mask, mtu, dns) = (newValue.ip, newValue.mask, newValue.mtu, newValue.dns)
+            (lowPowerMode, interceptOnly) = (newValue.lowPowerMode, newValue.interceptOnly)
+            (proxyModeIndex, proxyHost, proxyPort) = (newValue.proxyModeIndex, newValue.proxyHost, newValue.proxyPort)
+            (proxyUsername, proxyPassword) = (newValue.proxyUsername, newValue.proxyPassword)
+        }
+    }
+
+    /// As loaded or last saved: what Reset puts back
+    private var savedValues:Values?
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
         tableView.register(ProxyModeCell.self, forCellReuseIdentifier: "PROXY_MODE_CELL")
+        tableView.register(InterceptOnlyCell.self, forCellReuseIdentifier: "INTERCEPT_ONLY_CELL")
 
         if let protoConf = tvc?.tunnelMgr.tpm?.protocolConfiguration as? NETunnelProviderProtocol,
             let conf = protoConf.providerConfiguration {
             self.locked = ProviderConfig.isLocked(conf)
+            self.interceptOnly = ProviderConfig.interceptOnly(conf)
             if let ip = conf[ProviderConfig.IP_KEY] as? String,
                 let mask = conf[ProviderConfig.SUBNET_KEY] as? String,
                 let mtu = ProviderConfig.stringValue(conf[ProviderConfig.MTU_KEY]),
@@ -211,21 +267,23 @@ class TunnelSettingsViewController: UITableViewController {
             self.previousProxyHost = credHost
             self.previousProxyPort = credPort
         }
+        savedValues = values
 
         resetBtn = UIBarButtonItem(title: "Reset", style: .done, target: self, action: #selector(onReset))
         navigationItem.rightBarButtonItem = resetBtn
         resetBtn?.isEnabled = false
     }
-    
+
+    /// Puts back the saved settings, including those of rows scrolled out of view, so leaving doesn't save the edits
     @objc func onReset() {
-        for c in tableView.visibleCells {
-            if let rc = c as? CellResettable {
-                rc.reset()
-            }
-        }
+        if let savedValues = savedValues { values = savedValues }
+        restartRequired = false
+        resetBtn?.isEnabled = false
+        tableView.reloadData()
     }
     
     @objc func saveConfig() {
+        let saving = values
         var dict = ProviderConfigDict()
         dict[ProviderConfig.IP_KEY] = ip
         dict[ProviderConfig.SUBNET_KEY] = mask
@@ -233,6 +291,7 @@ class TunnelSettingsViewController: UITableViewController {
         dict[ProviderConfig.DNS_KEY] = dns
         dict[ProviderConfig.LOG_LEVEL_KEY] = String(ZitiLog.getLogLevel().rawValue)
         dict[ProviderConfig.LOW_POWER_MODE_KEY] = lowPowerMode
+        dict[ProviderConfig.INTERCEPT_ONLY_KEY] = interceptOnly
 
         let proxyMode: String
         switch proxyModeIndex {
@@ -281,6 +340,8 @@ class TunnelSettingsViewController: UITableViewController {
         // Only the proxy credentials can change, and they're stored above. Restart to apply them.
         if locked {
             tvc?.tunnelMgr.restartTunnel()
+            savedValues = saving
+            resetBtn?.isEnabled = false
             return
         }
 
@@ -299,10 +360,13 @@ class TunnelSettingsViewController: UITableViewController {
         }
         
         if let pc = tvc?.tunnelMgr.tpm?.protocolConfiguration as? NETunnelProviderProtocol {
+            let interceptOnlyChanged = interceptOnly != ProviderConfig.interceptOnly(saved)
+            // put back if the save fails, so the screens and the status don't show what wasn't saved
             pc.providerConfiguration = conf.createDictionary()
             
             self.tvc?.tunnelMgr.savePreferences { error in
                 if let error = error {
+                    pc.providerConfiguration = saved
                     let alert = UIAlertController(
                         title:"Configuation Save Error",
                         message: error.localizedDescription,
@@ -310,11 +374,19 @@ class TunnelSettingsViewController: UITableViewController {
                     alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: "Default action"), style: .default))
                     self.tvc?.present(alert, animated: true, completion: nil)
                 } else {
+                    // the tunnel sees the saved intercept-only mode itself
                     if self.restartRequired {
                         self.tvc?.tunnelMgr.restartTunnel()
                     } else {
                         self.tvc?.tunnelMgr.reassert()
                     }
+                    if interceptOnlyChanged {
+                        self.tvc?.tunnelMgr.notifyStatusListeners()
+                    }
+                    self.restartRequired = false
+                    // still on screen after a back swipe that was let go: Reset goes back to what's saved now
+                    self.savedValues = saving
+                    self.resetBtn?.isEnabled = false
                     //self.navigationController?.popViewController(animated: true)
                 }
             }
@@ -364,17 +436,19 @@ class TunnelSettingsViewController: UITableViewController {
     }
     
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return 2 // section 0: network, section 1: proxy
+        return 3 // section 0: network, section 1: proxy, section 2: hosting
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         if section == 0 { return 4 }
         if section == 1 { return 5 } // mode, host, port, username, password
+        if section == 2 { return 1 } // intercept only
         return 0
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         if section == 1 { return "HTTP Proxy" }
+        if section == 2 { return "Hosting" }
         return nil
     }
 
@@ -450,11 +524,17 @@ class TunnelSettingsViewController: UITableViewController {
                     }
                 }
             }
+        } else if indexPath.section == 2 {
+            cell = tableView.dequeueReusableCell(withIdentifier: "INTERCEPT_ONLY_CELL", for: indexPath)
+            (cell as? InterceptOnlyCell)?.setup(self, interceptOnly) { [weak self] value in
+                self?.interceptOnly = value
+            }
         }
         // Proxy credentials (rows 3 and 4) stay editable since they're stored in the keychain, not the locked configuration
         if locked && !(indexPath.section == 1 && indexPath.row >= 3) {
             (cell as? TunnelSettingsCell)?.value.isEnabled = false
             (cell as? ProxyModeCell)?.segmentedControl.isEnabled = false
+            (cell as? InterceptOnlyCell)?.toggle.isEnabled = false
         }
         return cell! // Don't let this happen!
     }
@@ -467,6 +547,10 @@ class TunnelSettingsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if locked && section == 0 { return "Managed by an installed profile" }
+        if section == 2 {
+            let about = "Intercept services, but host none, whatever the identities may bind."
+            return locked ? about : about + " Changes apply without restarting the tunnel."
+        }
         return nil
     }
 }

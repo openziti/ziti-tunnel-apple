@@ -76,7 +76,7 @@ class ViewController: NSViewController, NSTextFieldDelegate {
             connectButton.title = "Turn Ziti Off"
             break
         case .connected:
-            connectStatus.stringValue = "Connected"
+            connectStatus.stringValue = TunnelMgr.connectedDescription(interceptOnly: tunnelMgr.interceptOnly)
             connectButton.title = "Turn Ziti Off"
             break
         case .disconnecting:

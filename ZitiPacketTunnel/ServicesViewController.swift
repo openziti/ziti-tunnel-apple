@@ -208,7 +208,7 @@ extension ServicesViewController: NSTableViewDelegate {
                 tooltip = "Connection reset may be required to access service"
             }
         } else if tableColumn == tableView.tableColumns[1] {
-            text = svc.serviceType?.rawValue ?? ZitiService.ServiceType.DIAL.rawValue
+            text = svc.typeDescription(interceptOnly: tunnelMgr?.interceptOnly ?? false)
             cellIdentifier = CellIdentifiers.TypeCell
         } else if tableColumn == tableView.tableColumns[2] {
             text = svc.protocols ?? ""

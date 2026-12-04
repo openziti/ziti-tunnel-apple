@@ -31,6 +31,17 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     var pendingNetworkRestoredNudge:DispatchWorkItem?
     var netMonStopped = false
     var zitiTunnel:ZitiTunnel?
+    /// Watches the configuration for the intercept-only mode, so a change (the app's save or a profile update) switches
+    /// the running tunnel. A reassert can't stand in: right after a save it still reads the previous configuration
+    private var configObservation:NSKeyValueObservation?
+    /// Runs the intercept-only applies in order, each reading the configuration as it is then, so the last one has the
+    /// latest. Also guards configObservation and stopping, which the start, the change notices and the stop touch
+    private let configQueue = DispatchQueue(label: "io.netfoundry.ZitiPacketTunnel.config")
+    private var stopping = false
+    /// The mode last handed to the tunnel, nil before the first. For the dump, since the app's labels show the saved
+    /// setting. Under its own lock, so the dump never waits on configQueue
+    private var appliedInterceptOnly:Bool?
+    private let appliedLock = NSLock()
     var zitiTunnelDelegate:ZitiTunnelDelegate?
     var writeLock = NSLock()
     var ipcServer:IpcAppexServer?
@@ -54,6 +65,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
     
     override func startTunnel(options: [String : NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        // clear a previous stop (the process may be reused). Before the async start, so a stop during it still counts
+        configQueue.sync { stopping = false }
         // call async so we can handle IPC calls while tunnel is starting up
         DispatchQueue.global().async {
             self.startTunnelAsync(options: options, completionHandler: completionHandler)
@@ -103,6 +116,18 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         // setup ZitiTunnel
         let ipDNS = providerConfig.dnsAddresses.first ?? ""
         zitiTunnel = ZitiTunnel(zitiTunnelDelegate, providerConfig.ipAddress, providerConfig.subnetMask, ipDNS)
+        // before startZiti, so nothing is hosted first. Read again once observed, so a change in between isn't missed
+        let observation = observe(\.protocolConfiguration) { [weak self] _, _ in
+            zLog.info("Tunnel configuration changed")
+            // off NetworkExtension's thread, which this never blocks
+            self?.configQueue.async { self?.applyInterceptOnly() }
+        }
+        configQueue.sync {
+            // a stop may have come first
+            if stopping { observation.invalidate() } else { configObservation = observation }
+            // no mode to keep yet: the one loadConfig read, if the configuration is gone now
+            applyInterceptOnly(fallback: providerConfig.interceptOnly)
+        }
         
         if let upstreamDns = getUpstreamDns() {
             if zitiTunnel?.setUpstreamDns(upstreamDns) != 0 {
@@ -277,8 +302,27 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
     
+    /// Sets the tunnel to the configuration's intercept-only mode as it is now: the app's saved setting, or the locked
+    /// profile's. Without a configuration to read, `fallback`, else the mode stays as it is
+    private func applyInterceptOnly(fallback:Bool? = nil) {
+        dispatchPrecondition(condition: .onQueue(configQueue))
+        guard let interceptOnly = ProviderConfig.interceptOnly(of: protocolConfiguration, fallback: fallback) else {
+            zLog.warn("Tunnel configuration not available, keeping the intercept-only mode")
+            return
+        }
+        zLog.info("Intercept-only \(interceptOnly ? "on" : "off")")
+        zitiTunnel?.setInterceptOnly(interceptOnly)
+        appliedLock.lock()
+        appliedInterceptOnly = interceptOnly
+        appliedLock.unlock()
+    }
+
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         stopNetworkMonitor()
+        configQueue.async {
+            self.stopping = true
+            self.configObservation = nil
+        }
         zitiTunnelDelegate?.shuttingDown()
         
         let dumpStr = dumpZitis()
@@ -359,7 +403,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
     
     func dumpZitis() -> String {
-        return zitiTunnelDelegate?.dumpZitis() ?? ""
+        appliedLock.lock()
+        let applied = appliedInterceptOnly
+        appliedLock.unlock()
+        let mode = applied.map { $0 ? "on" : "off" } ?? "not applied"
+        // empty without identities, so the app says there's no connection data
+        let dump = zitiTunnelDelegate?.dumpZitis() ?? ""
+        return dump.isEmpty ? "" : "Intercept-only: \(mode)\n" + dump
     }
     
     func getUpstreamDns() -> String? {
