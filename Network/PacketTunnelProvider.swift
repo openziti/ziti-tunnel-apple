@@ -25,6 +25,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private(set) var caBundlePolicy:CABundlePolicy?
     var appLogLevel:ZitiLog.LogLevel?
     let netMon = NWPathMonitor()
+    let netMonQueue = DispatchQueue(label: "io.netfoundry.ZitiPacketTunnel.netMon")
+    // touched only on netMonQueue
+    var lastPathStatus:Network.NWPath.Status?
+    var pendingNetworkRestoredNudge:DispatchWorkItem?
+    var netMonStopped = false
     var zitiTunnel:ZitiTunnel?
     /// Watches the configuration for the intercept-only mode, so a change (the app's save or a profile update) switches
     /// the running tunnel. A reassert can't stand in: right after a save it still reads the previous configuration
@@ -313,6 +318,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        stopNetworkMonitor()
         configQueue.async {
             self.stopping = true
             self.configObservation = nil
@@ -461,7 +467,16 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     func startNetworkMonitor() {
         netMon.pathUpdateHandler = { path in
             self.logNetworkPath(path)
-            
+            guard !self.netMonStopped else { return }
+            let prevStatus = self.lastPathStatus
+            self.lastPathStatus = path.status
+
+            // a pending nudge is stale once the path changes: the network went away again, or a newer nudge replaces it
+            if path.status != .satisfied || (prevStatus != nil && prevStatus != .satisfied) {
+                self.pendingNetworkRestoredNudge?.cancel()
+                self.pendingNetworkRestoredNudge = nil
+            }
+
             if path.status == .satisfied {
                 if let upstreamDns = self.getUpstreamDns() {
                     self.zitiTunnel?.perform {
@@ -469,10 +484,38 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                         self.setUpstreamDns(upstreamDns)
                     }
                 }
+
+                // While the network is down the SDK backs off its authentication retries (up to ~17 minutes), and
+                // nothing tells it when the network comes back. Nudge it so identities reconnect now.
+                // Jitter the nudge: when a shared network recovers, every device on it sees it at the same time,
+                // and they shouldn't all hit the controller at once.
+                if let prev = prevStatus, prev != .satisfied {
+                    let delay = Double.random(in: 0...5)
+                    zLog.info("Network path became satisfied (was \(prev)), authenticating in \(String(format: "%.2f", delay))s")
+                    let nudge = DispatchWorkItem {
+                        self.pendingNetworkRestoredNudge = nil
+                        self.zitiTunnel?.perform {
+                            self.zitiTunnelDelegate?.onNetworkRestored()
+                        }
+                    }
+                    self.pendingNetworkRestoredNudge = nudge
+                    self.netMonQueue.asyncAfter(deadline: .now() + delay, execute: nudge)
+                }
             }
-            //isSatisfied = path.status == .satisfied
         }
-        netMon.start(queue: DispatchQueue.global())
+        // serial queue so lastPathStatus is only touched by one update at a time
+        netMon.start(queue: netMonQueue)
+    }
+
+    // Stop reacting to path updates and drop a pending network-restored nudge. Runs before shutdown is queued on the
+    // loop, so no nudge (or other path-update work) reaches the loop after the Ziti contexts start shutting down.
+    func stopNetworkMonitor() {
+        netMonQueue.sync {
+            self.netMonStopped = true
+            self.pendingNetworkRestoredNudge?.cancel()
+            self.pendingNetworkRestoredNudge = nil
+        }
+        netMon.cancel()
     }
     
     func logNetworkPath(_ path:Network.NWPath) {
