@@ -45,16 +45,60 @@ class Version {
         return Bundle.main.infoDictionary?[kCFBundleNameKey as String] as? String ?? "Ziti"
     }
     
-    /// ziti-sdk-c version and short git revision, e.g. "1.9.3 (a1b2c3d4)". Computed once.
-    static let zitiSdkC:String = {
-        let (vers, rev, _) = Ziti(withId: CZiti.ZitiIdentity(id: "", ztAPIs: [""])).getCSDKVersion()
-        guard !vers.isEmpty else { return "Unknown version" }
-        return rev.isEmpty ? vers : "\(vers) (\(rev.prefix(8)))"
-    }()
+    typealias Item = (name:String, version:String)
     
-    /// Versions of the app and its OpenZiti dependencies, as (name, version) pairs for display
-    static var components:[(name:String, version:String)] {
-        return [(appName, Version.str), ("ziti-sdk-c", zitiSdkC)]
+    /// Versions of the OpenZiti libraries the app is built with
+    static var zitiItems:[Item] {
+        let v = Ziti.versions
+        var cSdk = trimV(v.cSdk.version)
+        if !v.cSdk.revision.isEmpty {
+            cSdk += " (\(shortRevision(v.cSdk.revision)))"
+        }
+        return [
+            ("ziti-sdk-swift", trimV(v.swiftSdk)),
+            ("ziti-sdk-c", cSdk),
+            ("ziti-tunnel-sdk-c", trimV(v.tunnelSdk)),
+            ("tlsuv", trimV(v.tlsuv))
+        ].map { ($0.0, $0.1.isEmpty ? "Unknown" : $0.1) }
+    }
+    
+    /// TLS library and FIPS mode used by the OpenZiti libraries
+    static var cryptoItems:[Item] {
+        let v = Ziti.versions
+        return [
+            ("TLS Library", v.tlsLibrary.isEmpty ? "Unknown" : v.tlsLibrary),
+            ("FIPS Mode", v.fips.description)
+        ]
+    }
+    
+    /// Everything shown in the About dialogs, grouped for display
+    static var sections:[(title:String, items:[Item])] {
+        return [
+            ("Versions", [(appName, Version.str)] + zitiItems),
+            ("Crypto", cryptoItems)
+        ]
+    }
+    
+    /// All About dialog items, one "name: version" per line, for the clipboard and logs
+    static var detailsText:String {
+        return sections.flatMap { $0.items }.map { "\($0.name): \($0.version)" }.joined(separator: "\n")
+    }
+    
+    /// "v1.2.3" -> "1.2.3"
+    private static func trimV(_ s:String) -> String {
+        if s.hasPrefix("v"), let next = s.dropFirst().first, next.isNumber {
+            return String(s.dropFirst())
+        }
+        return s
+    }
+    
+    /// git-describe style "gabc1234" -> "abc1234"
+    private static func shortRevision(_ rev:String) -> String {
+        var r = Substring(rev)
+        if r.hasPrefix("g"), r.dropFirst().allSatisfy({ $0.isHexDigit }) {
+            r = r.dropFirst()
+        }
+        return String(r.prefix(10))
     }
     
     static var verboseStr:String {

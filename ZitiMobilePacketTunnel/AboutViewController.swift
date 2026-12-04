@@ -35,10 +35,6 @@ class AboutViewController: UITableViewController {
         return "\(str)"
     }
 
-    private enum Section: Int, CaseIterable {
-        case versions, links
-    }
-    
     private enum Link: Int, CaseIterable {
         case privacy, terms, notices
         
@@ -51,38 +47,43 @@ class AboutViewController: UITableViewController {
         }
     }
     
-    private let versions = Version.components
-    private static let VERSION_CELL = "VERSION_CELL"
+    // info sections (versions, crypto) first, then the links
+    private let infoSections = Version.sections
+    private var linksSection:Int { return infoSections.count }
+    private static let INFO_CELL = "INFO_CELL"
 
     override func viewDidLoad() {
         super.viewDidLoad()
+    }
+    
+    private func infoItem(_ indexPath:IndexPath) -> Version.Item? {
+        guard indexPath.section < infoSections.count else { return nil }
+        return infoSections[indexPath.section].items[indexPath.row]
     }
 
     // MARK: - Table view data source
 
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return Section.allCases.count
+        return infoSections.count + 1
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch Section(rawValue: section) {
-        case .versions: return versions.count
-        case .links: return Link.allCases.count
-        case nil: return 0
-        }
+        return section < infoSections.count ? infoSections[section].items.count : Link.allCases.count
     }
     
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return Section(rawValue: section) == .versions ? "Versions" : nil
+        return section < infoSections.count ? infoSections[section].title : nil
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        if Section(rawValue: indexPath.section) == .versions {
-            let cell = tableView.dequeueReusableCell(withIdentifier: AboutViewController.VERSION_CELL) ??
-                UITableViewCell(style: .value1, reuseIdentifier: AboutViewController.VERSION_CELL)
-            let v = versions[indexPath.row]
-            cell.textLabel?.text = v.name
-            cell.detailTextLabel?.text = v.version
+        if let item = infoItem(indexPath) {
+            let cell = tableView.dequeueReusableCell(withIdentifier: AboutViewController.INFO_CELL) ??
+                UITableViewCell(style: .default, reuseIdentifier: AboutViewController.INFO_CELL)
+            // value cell stacks name and value vertically when they don't fit side by side
+            var content = UIListContentConfiguration.valueCell()
+            content.text = item.name
+            content.secondaryText = item.version
+            cell.contentConfiguration = content
             cell.selectionStyle = .none
             return cell
         }
@@ -93,11 +94,11 @@ class AboutViewController: UITableViewController {
     }
     
     override func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        return Section(rawValue: indexPath.section) == .links
+        return indexPath.section == linksSection
     }
     
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard Section(rawValue: indexPath.section) == .links else { return }
+        guard indexPath.section == linksSection else { return }
         switch Link(rawValue: indexPath.row) {
         case .privacy: showUrl(AboutViewController.privacyUrl)
         case .terms: showUrl(AboutViewController.termsUrl)
@@ -117,15 +118,13 @@ class AboutViewController: UITableViewController {
     // MARK: - Copy versions
     
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard Section(rawValue: indexPath.section) == .versions else { return nil }
-        let versions = self.versions
-        let v = versions[indexPath.row]
+        guard let item = infoItem(indexPath) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
-                UIPasteboard.general.string = "\(v.name) \(v.version)"
+                UIPasteboard.general.string = "\(item.name): \(item.version)"
             }
-            let copyAll = UIAction(title: "Copy All Versions", image: UIImage(systemName: "doc.on.doc.fill")) { _ in
-                UIPasteboard.general.string = versions.map { "\($0.name) \($0.version)" }.joined(separator: "\n")
+            let copyAll = UIAction(title: "Copy All", image: UIImage(systemName: "doc.on.doc.fill")) { _ in
+                UIPasteboard.general.string = Version.detailsText
             }
             return UIMenu(children: [copy, copyAll])
         }
