@@ -465,8 +465,7 @@ class MainMenuBar : NSObject, NSWindowDelegate {
     }
     
     @objc func about(_ sender: Any?) {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.orderFrontStandardAboutPanel(self)
+        AboutWindowController.shared.show()
     }
     
     @objc func quit(_ sender: Any?) {

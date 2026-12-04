@@ -35,6 +35,25 @@ class AboutViewController: UITableViewController {
         return "\(str)"
     }
 
+    private enum Section: Int, CaseIterable {
+        case versions, links
+    }
+    
+    private enum Link: Int, CaseIterable {
+        case privacy, terms, notices
+        
+        var title:String {
+            switch self {
+            case .privacy: return "Privacy Policy"
+            case .terms: return "Terms of Service"
+            case .notices: return "Third Party Licenses"
+            }
+        }
+    }
+    
+    private let versions = Version.components
+    private static let VERSION_CELL = "VERSION_CELL"
+
     override func viewDidLoad() {
         super.viewDidLoad()
     }
@@ -42,48 +61,73 @@ class AboutViewController: UITableViewController {
     // MARK: - Table view data source
 
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return 1
+        return Section.allCases.count
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return 3
+        switch Section(rawValue: section) {
+        case .versions: return versions.count
+        case .links: return Link.allCases.count
+        case nil: return 0
+        }
+    }
+    
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        return Section(rawValue: section) == .versions ? "Versions" : nil
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "ABOUT_CELL", for: indexPath)
-
-        if indexPath.row == 0 {
-            cell.textLabel?.text = "Privacy Policy"
-        } else if indexPath.row == 1 {
-            cell.textLabel?.text = "Terms of Service"
-        } else if indexPath.row == 2 {
-            cell.textLabel?.text = "Third Policy Licences"
+        if Section(rawValue: indexPath.section) == .versions {
+            let cell = tableView.dequeueReusableCell(withIdentifier: AboutViewController.VERSION_CELL) ??
+                UITableViewCell(style: .value1, reuseIdentifier: AboutViewController.VERSION_CELL)
+            let v = versions[indexPath.row]
+            cell.textLabel?.text = v.name
+            cell.detailTextLabel?.text = v.version
+            cell.selectionStyle = .none
+            return cell
         }
+        
+        let cell = tableView.dequeueReusableCell(withIdentifier: "ABOUT_CELL", for: indexPath)
+        cell.textLabel?.text = Link(rawValue: indexPath.row)?.title
         return cell
     }
     
+    override func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
+        return Section(rawValue: indexPath.section) == .links
+    }
+    
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        if indexPath.row == 0 {
-            if let url = URL(string: AboutViewController.privacyUrl) {
-                let vc = SFSafariViewController(url: url)
-                present(vc, animated: true)
-            }
-        } else if indexPath.row == 1 {
-            if let url = URL(string: AboutViewController.termsUrl) {
-                let vc = SFSafariViewController(url: url)
-                present(vc, animated: true)
-            }
-        } else if indexPath.row == 2 {
+        guard Section(rawValue: indexPath.section) == .links else { return }
+        switch Link(rawValue: indexPath.row) {
+        case .privacy: showUrl(AboutViewController.privacyUrl)
+        case .terms: showUrl(AboutViewController.termsUrl)
+        case .notices:
             if let vc = UIStoryboard.init(name: "Main", bundle: Bundle.main).instantiateViewController(withIdentifier: "NOTICES_VC") as? NoticesViewController {
                 navigationController?.pushViewController(vc, animated: true)
             }
+        case nil: break
         }
     }
     
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 0 {
-            return "Version \(Version.str)"
+    private func showUrl(_ str:String) {
+        guard let url = URL(string: str), url.scheme?.hasPrefix("http") ?? false else { return }
+        present(SFSafariViewController(url: url), animated: true)
+    }
+    
+    // MARK: - Copy versions
+    
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        guard Section(rawValue: indexPath.section) == .versions else { return nil }
+        let versions = self.versions
+        let v = versions[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = "\(v.name) \(v.version)"
+            }
+            let copyAll = UIAction(title: "Copy All Versions", image: UIImage(systemName: "doc.on.doc.fill")) { _ in
+                UIPasteboard.general.string = versions.map { "\($0.name) \($0.version)" }.joined(separator: "\n")
+            }
+            return UIMenu(children: [copy, copyAll])
         }
-        return nil
     }
 }

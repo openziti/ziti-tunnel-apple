@@ -15,6 +15,7 @@
 //
 
 import Foundation
+import CZiti
 
 class Version {
     static var appVersion:String {
@@ -38,6 +39,22 @@ class Version {
             appVersion += " \(appBuild)"
         }
         return appVersion
+    }
+    
+    static var appName:String {
+        return Bundle.main.infoDictionary?[kCFBundleNameKey as String] as? String ?? "Ziti"
+    }
+    
+    /// ziti-sdk-c version and short git revision, e.g. "1.9.3 (a1b2c3d4)". Computed once.
+    static let zitiSdkC:String = {
+        let (vers, rev, _) = Ziti(withId: CZiti.ZitiIdentity(id: "", ztAPIs: [""])).getCSDKVersion()
+        guard !vers.isEmpty else { return "Unknown version" }
+        return rev.isEmpty ? vers : "\(vers) (\(rev.prefix(8)))"
+    }()
+    
+    /// Versions of the app and its OpenZiti dependencies, as (name, version) pairs for display
+    static var components:[(name:String, version:String)] {
+        return [(appName, Version.str), ("ziti-sdk-c", zitiSdkC)]
     }
     
     static var verboseStr:String {

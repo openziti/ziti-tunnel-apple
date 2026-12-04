@@ -69,6 +69,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @IBAction func showAbout(_ sender: Any?) {
+        AboutWindowController.shared.show()
+    }
+    
     func applicationWillTerminate(_ aNotification: Notification) {
     }
     
