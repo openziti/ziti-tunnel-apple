@@ -1,0 +1,15 @@
+{
+  "originHash" : "733c24ff39fcde696026d38467522771f852a707fc493ffc52802bee970b6153",
+  "pins" : [
+    {
+      "identity" : "ziti-sdk-swift-dist",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/openziti/ziti-sdk-swift-dist.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "7d39a4053f891043e2dcf0f2e591635d7cc48b31"
+      }
+    }
+  ],
+  "version" : 3
+}
