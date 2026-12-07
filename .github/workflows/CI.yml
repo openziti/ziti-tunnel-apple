@@ -61,6 +61,11 @@ jobs:
         line=$(cat ${xcconfig_fn} | grep ${id_var}) && app_identifier=$(echo ${line##* })
         echo "id_var: ${id_var}; app_identiier: ${app_identifier}"
         echo "app_identifier=${app_identifier}" >> $GITHUB_OUTPUT
+        # the other platform's app, so Configure Versions can keep both apps on the same build number
+        other_id_var=$([[ ${{ matrix.spec.sdk }} == 'macosx' ]] && echo "IOS_APP_IDENTIFIER" || echo "MAC_APP_IDENTIFIER")
+        line=$(cat ${xcconfig_fn} | grep ${other_id_var}) && other_app_identifier=$(echo ${line##* })
+        echo "other_id_var: ${other_id_var}; other_app_identifier: ${other_app_identifier}"
+        echo "other_app_identifier=${other_app_identifier}" >> $GITHUB_OUTPUT
 
     - name: Setup Keychain
       run: |
@@ -120,25 +125,49 @@ jobs:
         application=$(echo ${app_info} | jq '.Application')
         apple_id=$(echo ${app_info} | jq '.AppleID')
         team_id=$(echo ${app_info} | jq '.WWDRIdentifier')
+        other_app_id="${{ steps.store_xcconfig.outputs.other_app_identifier }}"
+        other_apple_id=$(echo ${all_app_info} | jq -r --arg APPID ${other_app_id} '.applications[] | select(.ReservedBundleIdentifier | contains($APPID)) | .AppleID')
         echo "version_number=${version_number}" >> $GITHUB_OUTPUT
         echo "short_version=${short_version}" >> $GITHUB_OUTPUT
         echo "application=${application}" >> $GITHUB_OUTPUT
         echo "apple_id=${apple_id}" >> $GITHUB_OUTPUT
+        echo "other_apple_id=${other_apple_id}" >> $GITHUB_OUTPUT
         echo "team_id=${team_id}" >> $GITHUB_OUTPUT
 
     - name: Configure Versions
       id: configure_versions
       env:
         bearer: "${{ steps.create_acs_token.outputs.bearer }}"
+        # optional repository variable: the lowest build number to use. Set it above both apps' latest builds to
+        # jump them to a chosen number, e.g. `gh variable set MIN_BUILD_NUMBER --body 500`
+        min_build_number: "${{ vars.MIN_BUILD_NUMBER }}"
       run: |
         mvers=$(agvtool mvers -terse1)
+        latest_build() {
+          local url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${1}&fields[builds]=version&sort=-uploadedDate&limit=1"
+          curl -g -s -H "Authorization: Bearer ${bearer}" "${url}" | jq -r '.data[0].attributes.version // empty | tonumber? // empty'
+        }
         app="${{ steps.get_app_info.outputs.apple_id }}"
-        url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${app}&fields[builds]=version&sort=-uploadedDate&limit=1"
-        acs_vers=$(curl -g -s -H "Authorization: Bearer ${bearer}" "${url}" | jq '.data[].attributes.version|tonumber')
+        other_app="${{ steps.get_app_info.outputs.other_apple_id }}"
+        acs_vers=$(latest_build ${app})
         echo "ACS Vers: ${acs_vers}"
-        curr=$([[ -z "${acs_vers}" ]] && echo ${steps.get_app_info.outputs.version_number} || echo ${acs_vers})
+        # macOS and iOS share build numbers: start from whichever app is ahead, so an app that falls behind catches up
+        other_acs_vers=$([[ -n "${other_app}" ]] && latest_build ${other_app} || true)
+        echo "Other App ACS Vers: ${other_acs_vers}"
+        curr=$([[ -z "${acs_vers}" ]] && echo ${{ steps.get_app_info.outputs.version_number }} | tr -d '"' || echo ${acs_vers})
+        if [[ -n "${other_acs_vers}" && "${other_acs_vers}" -gt "${curr}" ]]; then curr=${other_acs_vers}; fi
         echo "Curr: ${curr}"
         next=$((${curr}+1))
+        if [[ -n "${min_build_number}" ]]; then
+          if [[ ! "${min_build_number}" =~ ^[0-9]+$ ]]; then
+            echo "::error::MIN_BUILD_NUMBER '${min_build_number}' isn't a whole number"
+            exit 1
+          fi
+          if [[ "${min_build_number}" -gt "${next}" ]]; then
+            echo "Raising build number to MIN_BUILD_NUMBER ${min_build_number}"
+            next=${min_build_number}
+          fi
+        fi
         echo "Bumping version from ${curr} to ${next}"
         agvtool new-version -all ${next}
         echo "bundle_version=${curr}" >> $GITHUB_OUTPUT
