@@ -48,6 +48,63 @@ final class ZitiMobileUITests: XCTestCase {
         XCTAssertTrue(app.cells.staticTexts["Add Identity"].waitForExistence(timeout: 5))
     }
 
+    // MARK: - Tunnel settings
+
+    /// The simulator can't load tunnel configurations, so the screen shows the defaults, unlocked, and nothing is saved.
+    /// The locked state needs a profile, on a device
+    func testInterceptOnlySwitchAndReset() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Expects the unlocked defaults the simulator shows")
+        #endif
+        launch()
+        app.cells.staticTexts["Advanced"].tap()
+        app.cells.staticTexts["Tunnel Configuration"].tap()
+        XCTAssertTrue(app.navigationBars["Tunnel Configuration"].waitForExistence(timeout: 5))
+
+        // the Hosting section is last
+        let cell = app.cells.containing(.staticText, identifier: "Intercept Only").firstMatch
+        var swipes = 0
+        while !cell.isHittable && swipes < 5 {
+            app.tables.firstMatch.swipeUp()
+            swipes += 1
+        }
+        let toggle = cell.switches.firstMatch
+        let reset = app.navigationBars.buttons["Reset"]
+        XCTAssertTrue(toggle.isEnabled)
+        XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertFalse(reset.isEnabled)
+
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertTrue(reset.isEnabled)
+
+        reset.tap()
+        XCTAssertEqual(toggle.value as? String, "0", "Reset goes back to the saved mode")
+    }
+
+    /// Reset puts back the saved value the screen shows from then on, and leaves nothing to save on the way out
+    func testResetPutsBackTheSavedSettings() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Expects the unlocked defaults the simulator shows")
+        #endif
+        launch()
+        app.cells.staticTexts["Advanced"].tap()
+        app.cells.staticTexts["Tunnel Configuration"].tap()
+        XCTAssertTrue(app.navigationBars["Tunnel Configuration"].waitForExistence(timeout: 5))
+
+        let mtu = app.cells.containing(.staticText, identifier: "MTU").textFields.firstMatch
+        let saved = mtu.value as? String
+        mtu.tap()
+        mtu.typeText("9")
+        XCTAssertNotEqual(mtu.value as? String, saved)
+        let reset = app.navigationBars.buttons["Reset"]
+        XCTAssertTrue(reset.isEnabled)
+
+        reset.tap()
+        XCTAssertEqual(mtu.value as? String, saved)
+        XCTAssertFalse(reset.isEnabled, "nothing left to save")
+    }
+
     // MARK: - Managed app configuration
 
     /// Not contacted: a managed network is added as a pending identity, which enrolls only when tapped

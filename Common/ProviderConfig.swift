@@ -55,6 +55,7 @@ class ProviderConfig : NSObject {
     static var FALLBACK_DNS_ENABLED_KEY = "fallbackDnsEnabled"
     static var FALLBACK_DNS_KEY = "fallbackDns"
     static var INTERCEPT_MATCHED_DNS_KEY = "interceptMatchedDns"
+    static var INTERCEPT_ONLY_KEY = "interceptOnly"
     static var LOG_LEVEL_KEY = "logLevel"
     static var LOG_TLSUV_KEY = "logTlsuv"
     static var LOW_POWER_MODE_KEY = "lowPowerMode"
@@ -87,6 +88,8 @@ class ProviderConfig : NSObject {
     var logLevel:Int = Int(ZitiLog.LogLevel.INFO.rawValue)
     var logTlsuv:Bool = false
     var interceptMatchedDns:Bool = true
+    /// Intercept services, but host none, whatever the identities may bind. Switched without restarting the tunnel
+    var interceptOnly:Bool = false
     
     // If never stored, set default value to false
 #if os(macOS)
@@ -120,6 +123,7 @@ class ProviderConfig : NSObject {
                 ProviderConfig.FALLBACK_DNS_KEY: self.fallbackDns,
                 ProviderConfig.LOW_POWER_MODE_KEY: self.lowPowerMode,
                 ProviderConfig.INTERCEPT_MATCHED_DNS_KEY: self.interceptMatchedDns,
+                ProviderConfig.INTERCEPT_ONLY_KEY: self.interceptOnly,
                 ProviderConfig.LOG_ROTATE_DAILY_KEY: self.logRotateDaily,
                 ProviderConfig.LOG_ROTATE_COUNT_KEY: String(self.logRotateCount),
                 ProviderConfig.LOG_ROTATE_SIZEMB_KEY: String(self.logRotateSizeMB),
@@ -163,6 +167,20 @@ class ProviderConfig : NSObject {
         }
     }
     
+    /// Whether the configuration hosts nothing. Off unless set, and on when set to something that isn't a boolean, so
+    /// a mistake in a profile doesn't let the device host
+    static func interceptOnly(_ conf:ProviderConfigDict?) -> Bool {
+        guard let value = conf?[INTERCEPT_ONLY_KEY] else { return false }
+        return boolValue(value) ?? true
+    }
+
+    /// The intercept-only mode a running tunnel's configuration sets. Without a provider configuration to read,
+    /// `fallback`, and nil without one: the tunnel keeps its mode then, rather than read the gap as off and host
+    static func interceptOnly(of proto:NEVPNProtocol?, fallback:Bool? = nil) -> Bool? {
+        guard let conf = (proto as? NETunnelProviderProtocol)?.providerConfiguration else { return fallback }
+        return interceptOnly(conf)
+    }
+
     // A locked config (e.g., one installed by a configuration profile) is never modified by the app
     static func isLocked(_ conf:ProviderConfigDict?) -> Bool {
         return boolValue(conf?[LOCKED_KEY]) ?? false
@@ -258,6 +276,7 @@ class ProviderConfig : NSObject {
         }
         self.fallbackDnsEnabled = ProviderConfig.boolValue(conf[ProviderConfig.FALLBACK_DNS_ENABLED_KEY]) ?? false
         self.interceptMatchedDns = ProviderConfig.boolValue(conf[ProviderConfig.INTERCEPT_MATCHED_DNS_KEY]) ?? true
+        self.interceptOnly = ProviderConfig.interceptOnly(conf)
         
         // only update lowPowerMode if present in the stored config, otherwise leave it as the default value
         // (which differs per operating system)
@@ -297,6 +316,7 @@ class ProviderConfig : NSObject {
             "fallbackDnsEnabled: \(self.fallbackDnsEnabled)\n" +
             "fallbackDns: \(self.fallbackDns)\n" +
             "interceptMatchedDns: \(self.interceptMatchedDns)\n" +
+            "interceptOnly: \(self.interceptOnly)\n" +
             "lowPowerMode: \(self.lowPowerMode)\n" +
             "logLevel: \(self.logLevel)\n" +
             "logTlsuv: \(self.logTlsuv)\n" +

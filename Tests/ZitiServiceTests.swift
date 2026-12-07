@@ -109,4 +109,20 @@ class ZitiServiceTests: XCTestCase {
         ])
         XCTAssertEqual(svc.failingPostureChecks(), ["MAC"])
     }
+
+    // MARK: - typeDescription
+
+    func testTypeDescription_bindIsNotHostedWhileInterceptOnly() {
+        let bind = makeService()
+        bind.serviceType = .BIND
+        XCTAssertEqual(bind.typeDescription(interceptOnly: true), "BIND (not hosted)")
+        XCTAssertEqual(bind.typeDescription(interceptOnly: false), "BIND")
+    }
+
+    func testTypeDescription_dialIsUnchanged() {
+        let dial = makeService()
+        dial.serviceType = .DIAL
+        XCTAssertEqual(dial.typeDescription(interceptOnly: true), "DIAL")
+        XCTAssertEqual(makeService().typeDescription(interceptOnly: true), "DIAL", "no type reads as dial")
+    }
 }

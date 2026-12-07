@@ -194,7 +194,7 @@ class MainMenuBar : NSObject, NSWindowDelegate {
             statusItem.button?.image = NSImage(named:NSImage.Name("StatusBarAttention"))
             break
         case .connected:
-            tunStatusItem.title = "Status: Connected"
+            tunStatusItem.title = "Status: \(TunnelMgr.connectedDescription(interceptOnly: TunnelMgr.shared.interceptOnly))"
             tunConnectItem.title = "Disconnect"
             
             if TunnelMgr.shared.allEnabledZidsFullyAvailable() {

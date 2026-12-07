@@ -34,6 +34,7 @@ class TunnelConfigViewController: NSViewController, NSTextFieldDelegate {
     @IBOutlet weak var fallbackDNSText: NSTextField!
     @IBOutlet weak var interceptMatchedDomainsSwitch: NSSwitch!
     @IBOutlet weak var lowPowerModeSwitch: NSSwitch!
+    @IBOutlet weak var interceptOnlySwitch: NSSwitch!
     @IBOutlet weak var proxyModePopUp: NSPopUpButton!
     @IBOutlet weak var proxyHostText: NSTextField!
     @IBOutlet weak var proxyPortText: NSTextField!
@@ -76,7 +77,8 @@ class TunnelConfigViewController: NSViewController, NSTextFieldDelegate {
         if locked {
             showLockedNote(beside: saveButton, disabling: [
                 ipAddressText, subnetMaskText, mtuText, dnsServersText, fallbackDNSCheck, fallbackDNSText,
-                interceptMatchedDomainsSwitch, lowPowerModeSwitch, proxyModePopUp, proxyHostText, proxyPortText ])
+                interceptMatchedDomainsSwitch, lowPowerModeSwitch, interceptOnlySwitch, proxyModePopUp, proxyHostText,
+                proxyPortText ])
         }
     }
     
@@ -90,6 +92,7 @@ class TunnelConfigViewController: NSViewController, NSTextFieldDelegate {
         self.fallbackDNSText.stringValue = defaults.fallbackDns
         self.interceptMatchedDomainsSwitch.state = defaults.interceptMatchedDns ? .on : .off
         self.lowPowerModeSwitch.state = defaults.lowPowerMode ? .on : .off
+        self.interceptOnlySwitch.state = defaults.interceptOnly ? .on : .off
         self.proxyModePopUp.selectItem(at: 0)
         self.proxyHostText.stringValue = ""
         self.proxyPortText.stringValue = ""
@@ -132,6 +135,7 @@ class TunnelConfigViewController: NSViewController, NSTextFieldDelegate {
         if let lowPowerMode = ProviderConfig.boolValue(conf[ProviderConfig.LOW_POWER_MODE_KEY]) {
             self.lowPowerModeSwitch.state = lowPowerMode ? .on : .off
         }
+        self.interceptOnlySwitch.state = ProviderConfig.interceptOnly(conf) ? .on : .off
 
         if let proxyMode = conf[ProviderConfig.PROXY_MODE_KEY] as? String {
             switch proxyMode {
@@ -198,6 +202,11 @@ class TunnelConfigViewController: NSViewController, NSTextFieldDelegate {
         self.saveButton.isEnabled = true
     }
 
+    // switched in the running tunnel on save, with no restart
+    @IBAction func onInterceptOnlyToggle(_ sender: Any) {
+        self.saveButton.isEnabled = true
+    }
+
     @IBAction func onProxyModeChanged(_ sender: Any) {
         self.saveButton.isEnabled = true
         self.restartRequired = true
@@ -253,6 +262,9 @@ class TunnelConfigViewController: NSViewController, NSTextFieldDelegate {
         conf[ProviderConfig.FALLBACK_DNS_KEY] = self.fallbackDNSText.stringValue
         conf[ProviderConfig.INTERCEPT_MATCHED_DNS_KEY] = self.interceptMatchedDomainsSwitch.state == .on
         conf[ProviderConfig.LOW_POWER_MODE_KEY] = self.lowPowerModeSwitch.state == .on
+        let interceptOnly = self.interceptOnlySwitch.state == .on
+        let interceptOnlyChanged = interceptOnly != ProviderConfig.interceptOnly(conf)
+        conf[ProviderConfig.INTERCEPT_ONLY_KEY] = interceptOnly
 
         let proxyModeIndex = self.proxyModePopUp.indexOfSelectedItem
         let proxyMode: String
@@ -314,15 +326,22 @@ class TunnelConfigViewController: NSViewController, NSTextFieldDelegate {
             return
         }
 
+        // put back if the save fails, so the screen and the status don't show what wasn't saved
+        let previous = pp.providerConfiguration
         pp.providerConfiguration = conf
         TunnelMgr.shared.savePreferences { error in
             if let error = error {
+                pp.providerConfiguration = previous
                 NSAlert(error:error).runModal()
             } else {
+                // the tunnel sees the saved intercept-only mode itself
                 if self.restartRequired {
                     self.vc?.tunnelMgr.restartTunnel()
                 } else {
                     self.vc?.tunnelMgr.reassert()
+                }
+                if interceptOnlyChanged {
+                    self.vc?.tunnelMgr.notifyStatusListeners()
                 }
                 self.restartRequired = false
                 self.saveButton.isEnabled = false

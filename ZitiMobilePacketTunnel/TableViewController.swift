@@ -31,7 +31,7 @@ class StatusCell: UITableViewCell {
             connectStatus.text = "Connecting..."
             break
         case .connected:
-            connectStatus.text = "Connected"
+            connectStatus.text = TunnelMgr.connectedDescription(interceptOnly: tvc?.tunnelMgr.interceptOnly ?? false)
             connectSwitch.isOn = true
             break
         case .disconnecting:
@@ -54,6 +54,8 @@ class StatusCell: UITableViewCell {
         }
         tvc?.tableView.reloadData()
         tvc?.ivc?.tableView.reloadData()
+        // its service type says when it isn't hosted, which a configuration change can switch
+        tvc?.ivc?.serviceVc?.tableView.reloadData()
     }
     
     @IBAction func connectSwitchChanged(_ sender: Any) {
