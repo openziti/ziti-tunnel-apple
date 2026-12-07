@@ -120,13 +120,20 @@ jobs:
         all_app_info=$(xcrun altool --list-apps --legacy --apiKey ${AUTH_KEY_ID} --apiIssuer ${AUTH_KEY_ISSUER_ID} --output-format json)
         app_id="${{ steps.store_xcconfig.outputs.app_identifier }}"
         app_info=$(echo ${all_app_info} | jq -r --arg APPID ${app_id} '.applications[] | select(.ReservedBundleIdentifier | contains($APPID))')
-        version_number=$(echo ${app_info} | jq '."Version Number"')
+        version_number=$(echo ${app_info} | jq -r '."Version Number" // empty')
         short_version=$(echo ${app_info} | jq '.ShortVersion')
         application=$(echo ${app_info} | jq '.Application')
         apple_id=$(echo ${app_info} | jq '.AppleID')
         team_id=$(echo ${app_info} | jq '.WWDRIdentifier')
         other_app_id="${{ steps.store_xcconfig.outputs.other_app_identifier }}"
-        other_apple_id=$(echo ${all_app_info} | jq -r --arg APPID ${other_app_id} '.applications[] | select(.ReservedBundleIdentifier | contains($APPID)) | .AppleID')
+        other_apple_id=""
+        # an empty identifier would match every app, so skip the lookup and build without syncing to the other app
+        if [[ -n "${other_app_id}" ]]; then
+          other_apple_id=$(echo ${all_app_info} | jq -r --arg APPID "${other_app_id}" 'first(.applications[] | select(.ReservedBundleIdentifier | contains($APPID)) | .AppleID) // empty')
+        fi
+        if [[ -z "${other_apple_id}" ]]; then
+          echo "::warning::No App Store Connect app found for '${other_app_id}'; build numbers won't be synced with it"
+        fi
         echo "version_number=${version_number}" >> $GITHUB_OUTPUT
         echo "short_version=${short_version}" >> $GITHUB_OUTPUT
         echo "application=${application}" >> $GITHUB_OUTPUT
@@ -143,26 +150,47 @@ jobs:
         min_build_number: "${{ vars.MIN_BUILD_NUMBER }}"
       run: |
         mvers=$(agvtool mvers -terse1)
+        if [[ -n "${min_build_number}" && ! "${min_build_number}" =~ ^[0-9]+$ ]]; then
+          echo "::error::MIN_BUILD_NUMBER '${min_build_number}' isn't a whole number"
+          exit 1
+        fi
+        # prints the app's latest build number, or nothing if it has no builds. Fails if the request fails or
+        # App Store Connect returns an error, so a bad response can't pass for "no builds"
         latest_build() {
           local url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${1}&fields[builds]=version&sort=-uploadedDate&limit=1"
-          curl -g -s -H "Authorization: Bearer ${bearer}" "${url}" | jq -r '.data[0].attributes.version // empty | tonumber? // empty'
+          local resp
+          resp=$(curl -g -sS -f -H "Authorization: Bearer ${bearer}" "${url}") || {
+            echo "::error::App Store Connect builds request for app ${1} failed" >&2
+            return 1
+          }
+          echo "${resp}" | jq -r 'if (.data | type) == "array" then (.data[0].attributes.version // empty) else error("no data in App Store Connect response: \(.)") end'
         }
         app="${{ steps.get_app_info.outputs.apple_id }}"
         other_app="${{ steps.get_app_info.outputs.other_apple_id }}"
         acs_vers=$(latest_build ${app})
         echo "ACS Vers: ${acs_vers}"
-        # macOS and iOS share build numbers: start from whichever app is ahead, so an app that falls behind catches up
-        other_acs_vers=$([[ -n "${other_app}" ]] && latest_build ${other_app} || true)
+        other_acs_vers=""
+        if [[ -n "${other_app}" ]]; then other_acs_vers=$(latest_build ${other_app}); fi
         echo "Other App ACS Vers: ${other_acs_vers}"
-        curr=$([[ -z "${acs_vers}" ]] && echo ${{ steps.get_app_info.outputs.version_number }} | tr -d '"' || echo ${acs_vers})
-        if [[ -n "${other_acs_vers}" && "${other_acs_vers}" -gt "${curr}" ]]; then curr=${other_acs_vers}; fi
+        curr=${acs_vers:-${{ steps.get_app_info.outputs.version_number }}}
+        # macOS and iOS share build numbers: start from whichever app is ahead, so an app that falls behind catches up
+        for v in "${curr}" "${other_acs_vers}"; do
+          if [[ -n "${v}" && ! "${v}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Build number '${v}' from App Store Connect isn't a whole number"
+            exit 1
+          fi
+        done
+        if [[ -n "${other_acs_vers}" && ( -z "${curr}" || "${other_acs_vers}" -gt "${curr}" ) ]]; then curr=${other_acs_vers}; fi
+        if [[ -z "${curr}" ]]; then
+          if [[ -z "${min_build_number}" ]]; then
+            echo "::error::Couldn't find a current build number for either app. Set the MIN_BUILD_NUMBER repository variable to choose one"
+            exit 1
+          fi
+          curr=0
+        fi
         echo "Curr: ${curr}"
         next=$((${curr}+1))
         if [[ -n "${min_build_number}" ]]; then
-          if [[ ! "${min_build_number}" =~ ^[0-9]+$ ]]; then
-            echo "::error::MIN_BUILD_NUMBER '${min_build_number}' isn't a whole number"
-            exit 1
-          fi
           if [[ "${min_build_number}" -gt "${next}" ]]; then
             echo "Raising build number to MIN_BUILD_NUMBER ${min_build_number}"
             next=${min_build_number}
