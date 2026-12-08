@@ -19,71 +19,98 @@ import SafariServices
 
 class AboutViewController: UITableViewController {
     
-    static var privacyUrl:String {
-        guard let str = Bundle.main.object(forInfoDictionaryKey: "PRIVACY_POLICY_URL") else {
-            zLog.error("Invalid PRIVACY_POLICY_URL")
-            return ""
+    private enum Link: Int, CaseIterable {
+        case privacy, terms, notices
+        
+        var title:String {
+            switch self {
+            case .privacy: return "Privacy Policy"
+            case .terms: return "Terms of Service"
+            case .notices: return "Third Party Licenses"
+            }
         }
-        return "\(str)"
     }
     
-    static var termsUrl:String {
-        guard let str = Bundle.main.object(forInfoDictionaryKey: "TERMS_URL") else {
-            zLog.error("Invalid TERMS_URL")
-            return ""
-        }
-        return "\(str)"
-    }
+    // info sections (versions, crypto) first, then the links
+    private let infoSections = Version.sections
+    private var linksSection:Int { return infoSections.count }
+    private static let INFO_CELL = "INFO_CELL"
 
     override func viewDidLoad() {
         super.viewDidLoad()
+    }
+    
+    private func infoItem(_ indexPath:IndexPath) -> Version.Item? {
+        guard indexPath.section < infoSections.count else { return nil }
+        return infoSections[indexPath.section].items[indexPath.row]
     }
 
     // MARK: - Table view data source
 
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return 1
+        return infoSections.count + 1
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return 3
+        return section < infoSections.count ? infoSections[section].items.count : Link.allCases.count
+    }
+    
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        return section < infoSections.count ? infoSections[section].title : "Legal"
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "ABOUT_CELL", for: indexPath)
-
-        if indexPath.row == 0 {
-            cell.textLabel?.text = "Privacy Policy"
-        } else if indexPath.row == 1 {
-            cell.textLabel?.text = "Terms of Service"
-        } else if indexPath.row == 2 {
-            cell.textLabel?.text = "Third Policy Licences"
+        if let item = infoItem(indexPath) {
+            let cell = tableView.dequeueReusableCell(withIdentifier: AboutViewController.INFO_CELL) ??
+                UITableViewCell(style: .default, reuseIdentifier: AboutViewController.INFO_CELL)
+            // value cell stacks name and value vertically when they don't fit side by side
+            var content = UIListContentConfiguration.valueCell()
+            content.text = item.name
+            content.secondaryText = item.version
+            cell.contentConfiguration = content
+            cell.selectionStyle = .none
+            return cell
         }
+        
+        let cell = tableView.dequeueReusableCell(withIdentifier: "ABOUT_CELL", for: indexPath)
+        cell.textLabel?.text = Link(rawValue: indexPath.row)?.title
         return cell
     }
     
+    override func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
+        return indexPath.section == linksSection
+    }
+    
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        if indexPath.row == 0 {
-            if let url = URL(string: AboutViewController.privacyUrl) {
-                let vc = SFSafariViewController(url: url)
-                present(vc, animated: true)
-            }
-        } else if indexPath.row == 1 {
-            if let url = URL(string: AboutViewController.termsUrl) {
-                let vc = SFSafariViewController(url: url)
-                present(vc, animated: true)
-            }
-        } else if indexPath.row == 2 {
+        guard indexPath.section == linksSection else { return }
+        switch Link(rawValue: indexPath.row) {
+        case .privacy: showUrl("PRIVACY_POLICY_URL")
+        case .terms: showUrl("TERMS_URL")
+        case .notices:
             if let vc = UIStoryboard.init(name: "Main", bundle: Bundle.main).instantiateViewController(withIdentifier: "NOTICES_VC") as? NoticesViewController {
                 navigationController?.pushViewController(vc, animated: true)
             }
+        case nil: break
         }
     }
     
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 0 {
-            return "Version \(Version.str)"
+    private func showUrl(_ infoKey:String) {
+        guard let url = Version.infoUrl(infoKey) else { return }
+        present(SFSafariViewController(url: url), animated: true)
+    }
+    
+    // MARK: - Copy versions
+    
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let item = infoItem(indexPath) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = "\(item.name): \(item.version)"
+            }
+            let copyAll = UIAction(title: "Copy All", image: UIImage(systemName: "doc.on.doc.fill")) { _ in
+                UIPasteboard.general.string = Version.detailsText
+            }
+            return UIMenu(children: [copy, copyAll])
         }
-        return nil
     }
 }

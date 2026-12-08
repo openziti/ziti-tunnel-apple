@@ -532,9 +532,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     
     var versionString:String {
         get {
-            let z = Ziti(withId: CZiti.ZitiIdentity(id: "", ztAPIs: [""]))
-            let (vers, rev, buildDate) = z.getCSDKVersion()
-            return "\(Version.verboseStr); ziti-sdk-c version \(vers)-\(rev)(\(buildDate))"
+            let v = Ziti.versions
+            let (vers, rev, buildDate) = v.cSdk
+            return "\(Version.verboseStr); ziti-sdk-c version \(vers)-\(rev)(\(buildDate))" +
+                "; ziti-sdk-swift \(v.swiftSdk); ziti-tunnel-sdk-c \(v.tunnelSdk); tlsuv \(v.tlsuv)" +
+                "; TLS: \(v.tlsLibrary); FIPS: \(v.fips)"
         }
     }
 }
