@@ -137,7 +137,16 @@ jobs:
         # draft-release tags the latest uploaded build
         app="${{ steps.get_app_info.outputs.apple_id }}"
         url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${app}&fields[builds]=version&sort=-uploadedDate&limit=1"
-        curr=$(curl -g -s -H "Authorization: Bearer ${bearer}" "${url}" | jq -r '.data[0].attributes.version // empty')
+        curr=$(curl -g -sS -f -H "Authorization: Bearer ${bearer}" "${url}" | jq -r '.data[0].attributes.version // empty')
+        if [[ -z "${curr}" ]]; then
+          echo "::error::Couldn't get the latest build number from App Store Connect"
+          exit 1
+        fi
+        # e.g. a re-run of a run that already uploaded. App Store Connect would refuse the upload
+        if [[ "${{ github.event_name }}" == "pull_request" && "${curr}" -ge "${next}" ]]; then
+          echo "::error::App Store Connect already has build ${curr}, so this run's build ${next} can't be uploaded. Push a new commit to start a new run"
+          exit 1
+        fi
         echo "Setting build number to ${next} (latest uploaded: ${curr})"
         agvtool new-version -all ${next}
         echo "bundle_version=${curr}" >> $GITHUB_OUTPUT
