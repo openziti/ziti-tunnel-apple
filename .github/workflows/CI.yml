@@ -4,7 +4,13 @@ on:
     branches:
       - main
       - alpha
+  # PR runs cover other branches. Push runs on main and alpha draft the release
   push:
+    branches:
+      - main
+      - alpha
+  # to build a branch that has no PR yet
+  workflow_dispatch:
 
 permissions:
   contents: write
