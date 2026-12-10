@@ -34,6 +34,11 @@ class TunnelMgr: NSObject {
         }
     }
 
+    /// The mode of a waiting locked configuration that takes over now, nil when none does. The labels follow it once the
+    /// load that finds it succeeds, as enrollment follows a waiting policy: the switch can fail and leave ours loaded. Not
+    /// shared with the share extension, which shows no labels
+    private var pendingLockedInterceptOnly:Bool?
+
     private func saveSharedPolicy() {
 #if os(iOS)
         // the share extension enrolls one-time tokens itself
@@ -221,11 +226,48 @@ class TunnelMgr: NSObject {
         return ProviderConfig.caBundlePolicy(lockedPendingConfig(managers, preferred, bid))
     }
 
+    /// Whether the waiting locked configuration keeps the device from hosting (`interceptOnly`), when it takes over now.
+    /// Nil when none waits or it waits for a disconnect, so ours stays in effect until then
+    static func lockedPendingInterceptOnly(_ managers:[NETunnelProviderManager], _ preferred:NETunnelProviderManager, _ bid:String) -> Bool? {
+        guard lockedPendingTakesOverNow(managers, preferred, bid) else { return nil }
+        return ProviderConfig.interceptOnly(lockedPendingConfig(managers, preferred, bid))
+    }
+
     /// True when a waiting locked configuration doesn't wait for a disconnect the user can put off, and the tunnel
     /// restarts on it now: it restricts networks (`allowedCAs`) or keeps the device from hosting (`interceptOnly`)
     static func lockedPendingTakesOverNow(_ managers:[NETunnelProviderManager], _ preferred:NETunnelProviderManager, _ bid:String) -> Bool {
         guard let conf = lockedPendingConfig(managers, preferred, bid) else { return false }
         return ProviderConfig.caBundlePolicy(conf) != nil || ProviderConfig.interceptOnly(conf)
+    }
+
+    /// Whether a waiting locked configuration that takes over now restarts the tunnel on it. Not once the tunnel is going
+    /// down (`.disconnecting`, the case this decides): the disconnect loads the locked configuration without starting it,
+    /// so a tunnel the user turned off stays off. A restart the app started is already on its way, and starts the tunnel
+    /// on the locked configuration
+    static func takeoverRestarts(_ status:NEVPNStatus) -> Bool {
+        switch status {
+        case .connected, .connecting, .reasserting: return true
+        default: return false
+        }
+    }
+
+    /// How a start goes while a locked configuration waits: on it, never on the configuration it replaces
+    enum LockedStart : Equatable {
+        /// none waits, or the tunnel is up: start as usual
+        case none
+        /// the tunnel is down: switch, then start
+        case switchNow
+        /// the tunnel is going down: switch and start once it's down, as a restart does
+        case switchOnceDown
+    }
+
+    static func lockedStart(lockedPending:Bool, _ status:NEVPNStatus) -> LockedStart {
+        guard lockedPending else { return .none }
+        switch status {
+        case .disconnected: return .switchNow
+        case .disconnecting: return .switchOnceDown
+        default: return .none
+        }
     }
 
     /// What to do once the tunnel is down
@@ -267,13 +309,15 @@ class TunnelMgr: NSObject {
                 return
             }
             
-            // none without a configuration to wait on. Set once per listing, so the share extension never sees it cleared
-            // in between
+            // none without a configuration to wait on. The policy is set once per listing, so the share extension never
+            // sees it cleared in between
             var pendingPolicy:CABundlePolicy?
+            var pendingInterceptOnly:Bool?
             if let savedManagers = savedManagers, let preferred = TunnelMgr.preferredManager(savedManagers, bid) {
                 tpm = preferred
                 self?.lockedPending = TunnelMgr.lockedPending(savedManagers, preferred, bid)
                 pendingPolicy = TunnelMgr.lockedPendingPolicy(savedManagers, preferred, bid)
+                pendingInterceptOnly = TunnelMgr.lockedPendingInterceptOnly(savedManagers, preferred, bid)
                 switchToLocked = TunnelMgr.lockedPendingTakesOverNow(savedManagers, preferred, bid)
                 
                 TunnelMgr.supersededManagers(savedManagers, preferred, bid).forEach { mgr in
@@ -288,12 +332,13 @@ class TunnelMgr: NSObject {
             } else if !createIfMissing {
                 zLog.info("No tunnel configuration found, not creating one on reload")
                 self?.pendingLockedPolicy = nil
+                self?.pendingLockedInterceptOnly = nil
                 self?.loadFinished()
                 completionHandler?(nil, nil)
                 return
             }
             self?.pendingLockedPolicy = pendingPolicy
-            
+
             tpm.loadFromPreferences { error in
                 if let error = error {
                     zLog.error(error.localizedDescription)
@@ -343,7 +388,8 @@ class TunnelMgr: NSObject {
                         NSNotification.Name.NEVPNConfigurationChange, object: nil)
                 
                     tmgr.tpm = tpm
-                    
+                    tmgr.pendingLockedInterceptOnly = pendingInterceptOnly
+
                     tmgr.applyLogSettings()
                     
                     if !creating { tmgr.loadFinished() }
@@ -351,8 +397,12 @@ class TunnelMgr: NSObject {
                     tmgr.tsChangedCallbacks.forEach { cb in cb(tmgr.status) }
 
                     if switchToLocked {
-                        zLog.info("Locked configuration restricts networks or hosting, restarting the tunnel on it")
-                        tmgr.restartTunnel()
+                        if TunnelMgr.takeoverRestarts(tmgr.status) {
+                            zLog.info("Locked configuration restricts networks or hosting, restarting the tunnel on it")
+                            tmgr.restartTunnel()
+                        } else {
+                            zLog.info("Locked configuration restricts networks or hosting, tunnel not running, it applies at the next start")
+                        }
                     }
                 } else {
                     completionHandler?(nil, ZitiError("Tunnel preferencecs load fail due to retain scope"))
@@ -531,11 +581,18 @@ class TunnelMgr: NSObject {
     }
     
     func startTunnel() throws {
-        // a locked configuration still waiting while the tunnel is down (its switch didn't load): try the switch again
-        // rather than starting on the configuration it replaces
-        if lockedPending && status == .disconnected {
+        // a locked configuration still waiting while the tunnel is down (its switch didn't load) or going down: start on
+        // it rather than on the configuration it replaces
+        switch TunnelMgr.lockedStart(lockedPending: lockedPending, status) {
+        case .switchNow:
             switchToLocked(start: true)
             return
+        case .switchOnceDown:
+            zLog.info("Tunnel going down, starting on the locked configuration once it's down")
+            tunnelRestarting = true
+            return
+        case .none:
+            break
         }
         guard let tpm = self.tpm else {
             zLog.error("Unable to access TPM")
@@ -668,10 +725,17 @@ class TunnelMgr: NSObject {
         }
     }
     
-    /// Whether the loaded configuration hosts nothing. The tunnel watches its configuration, so it takes the mode at
-    /// start and on a change
+    /// Whether the labels show the tunnel hosting nothing: the mode of a waiting locked configuration that takes over now,
+    /// else the loaded configuration's (the tunnel watches it, so it takes the mode at start and on a change). The
+    /// labels lead the switch for as long as the restart takes, and stay with the locked mode if the switch fails, since
+    /// the tunnel then stays down
     var interceptOnly:Bool {
-        return ProviderConfig.interceptOnly((tpm?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
+        let loaded = ProviderConfig.interceptOnly((tpm?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
+        return TunnelMgr.interceptOnlyInEffect(loaded, pendingLocked: pendingLockedInterceptOnly)
+    }
+
+    static func interceptOnlyInEffect(_ interceptOnly:Bool, pendingLocked:Bool?) -> Bool {
+        return pendingLocked ?? interceptOnly
     }
 
     static func connectedDescription(interceptOnly:Bool) -> String {
