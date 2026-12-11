@@ -79,6 +79,17 @@ final class EnrollmentLinkTests: XCTestCase {
         XCTAssertNil(link("ziti://enroll?controller=https://ctrl.example.com&jwt=\(makeNetworkJwt())"))
     }
 
+    // the same as a missing parameter, as for a managed network an MDM form saved with fields left empty
+    func testBlankParametersAreMissing() {
+        let l = link("ziti://enroll?controller=https://ctrl.example.com&jwt=&provider=&type=%20")
+        XCTAssertEqual(l?.controllerName, "ctrl.example.com")
+        XCTAssertEqual(l?.hint, Enrollment.Hint())
+        XCTAssertEqual(link("ziti://enroll?controller=&jwt=\(makeNetworkJwt())")?.controllerName, "ctrl.example.com:443")
+        XCTAssertNil(link("ziti://enroll?controller=%20&jwt=&provider=alpha"))
+        XCTAssertEqual(EnrollmentLink(controller: "https://ctrl.example.com", jwt: " \n", provider: " ", type: "")?.hint,
+                       Enrollment.Hint())
+    }
+
     func testRejectsNonHttpsController() {
         XCTAssertNil(link("ziti://enroll?controller=http://ctrl.example.com"))
         XCTAssertNil(link("ziti://enroll?controller=ctrl.example.com"))
