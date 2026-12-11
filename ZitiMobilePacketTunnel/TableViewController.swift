@@ -546,6 +546,7 @@ class TableViewController: UITableViewController, UIDocumentPickerDelegate, MFMa
         managedConfig = config
         config?.problems.forEach { zLog.warn($0) }
         zLog.info("Managed configuration: \(config?.description ?? "none")")
+        StatusSummary.reportChanged()
         
         if let config = config {
             _ = zids.insertManaged(config, zidStore)

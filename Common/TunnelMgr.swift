@@ -27,7 +27,7 @@ class TunnelMgr: NSObject {
     }
     /// The policy of a waiting locked configuration that restricts networks. Enrollment follows it from the moment the
     /// load finds it, not once the tunnel restarts on it: the switch can fail and leave ours loaded
-    private var pendingLockedPolicy:CABundlePolicy? {
+    private(set) var pendingLockedPolicy:CABundlePolicy? {
         didSet {
             blockedByBundle = [:]
             saveSharedPolicy()
@@ -90,8 +90,11 @@ class TunnelMgr: NSObject {
     }
     var tunnelRestarting = false
     private var loading = false
+    /// Whether a configuration load has finished (or failed) since launch, so what's loaded can be reported
+    private(set) var loadedOnce = false
     private var loadedBid:String?
-    private var lockedPending = false
+    /// Whether a locked configuration is waiting to take over from the loaded one
+    private(set) var lockedPending = false
     /// A switch to the waiting locked configuration that found a load running, made once it finishes: true to also
     /// start the tunnel. The running load can't stand in for it, since it may have listed the configurations while
     /// ours was still active, and so kept ours
@@ -108,7 +111,9 @@ class TunnelMgr: NSObject {
     private var sessionLogSettings:LogSettings?
     let ipcClient = IpcAppClient()
     
-    var zids:[ZitiIdentity] = []
+    var zids:[ZitiIdentity] = [] {
+        didSet { StatusSummary.reportChanged() }
+    }
     var zidStore = ZitiIdentityStore()
     
     typealias TunnelStateChangedCallback = ((NEVPNStatus)->Void)
@@ -425,6 +430,7 @@ class TunnelMgr: NSObject {
             }
             tsChangedCallbacks.forEach { cb in cb(status) }
         }
+        StatusSummary.reportChanged()
     }
 
     private func onDisconnected(restarting:Bool) {
@@ -469,6 +475,8 @@ class TunnelMgr: NSObject {
 
     private func loadFinished() {
         loading = false
+        loadedOnce = true
+        StatusSummary.reportChanged()
         if let start = deferredSwitch {
             deferredSwitch = nil
             // after the finished load's completion handlers, so it doesn't start a load in the middle of them
@@ -678,10 +686,16 @@ class TunnelMgr: NSObject {
         return interceptOnly ? "Connected (intercept only)" : "Connected"
     }
 
+    /// The status as the app shows it: reasserting through a restart, rather than down and up again
+    var shownStatus:NEVPNStatus {
+        return tunnelRestarting ? .reasserting : status
+    }
+
     /// Tells the status listeners again after a saved change they show (the status text says the intercept-only mode)
     func notifyStatusListeners() {
-        let status = tunnelRestarting ? .reasserting : self.status
+        let status = shownStatus
         tsChangedCallbacks.forEach { cb in cb(status) }
+        StatusSummary.reportChanged()
     }
 
     func reassert() {
