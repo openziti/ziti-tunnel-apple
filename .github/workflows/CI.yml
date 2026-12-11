@@ -78,6 +78,52 @@ jobs:
         security import ./development.p12 -k build.keychain -P ${PASS} -A -t cert -f pkcs12
         security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k paswsword build.keychain
 
+    # Development certificates expire after a year. Once the one in APPLE_DEVELOPMENT_P12 does,
+    # -allowProvisioningUpdates makes Xcode quietly create a new "Created via API" certificate on
+    # every job until the team hits Apple's certificate limit. Warn ahead of time and stop before
+    # archiving once it has expired. To renew: create a new Apple Development certificate in Xcode,
+    # export it with its key from Keychain Access as a .p12, then
+    #   base64 -i dev.p12 | gh secret set APPLE_DEVELOPMENT_P12
+    #   printf %s 'P12_PASSWORD' | base64 | gh secret set APPLE_DEVELOPMENT_P12_PASSWORD
+    # and revoke any "Created via API" development certificates in the developer portal.
+    - name: Check Development Certificate
+      env:
+        WARN_DAYS: 30
+      run: |
+        certs_dir=$(mktemp -d)
+        security find-certificate -a -p -c "Apple Development" build.keychain | \
+          awk -v d="${certs_dir}" '/BEGIN CERT/{n++} n{print > (d "/cert" n ".pem")}'
+        now=$(date +%s)
+        best_days=""
+        best_name=""
+        best_end=""
+        for pem in "${certs_dir}"/*.pem; do
+          [ -f "${pem}" ] || continue
+          name=$(openssl x509 -in "${pem}" -noout -subject -nameopt multiline | awk -F' = ' '/commonName/{print $2}')
+          end=$(openssl x509 -in "${pem}" -noout -enddate | cut -d= -f2)
+          end_s=$(TZ=UTC date -j -f "%b %d %T %Y GMT" "${end}" +%s)
+          days=$(( (end_s - now) / 86400 ))
+          echo "${name}: expires ${end} (${days} days)"
+          if [ -z "${best_days}" ] || [ "${days}" -gt "${best_days}" ]; then
+            best_days=${days}; best_name=${name}; best_end=${end}
+          fi
+        done
+        if [ -z "${best_days}" ]; then
+          echo "::error::No Apple Development certificate found in APPLE_DEVELOPMENT_P12"
+          exit 1
+        fi
+        if [ "${now}" -ge "$(TZ=UTC date -j -f "%b %d %T %Y GMT" "${best_end}" +%s)" ]; then
+          msg="Development certificate '${best_name}' in APPLE_DEVELOPMENT_P12 expired ${best_end}. Renew it and update the APPLE_DEVELOPMENT_P12 and APPLE_DEVELOPMENT_P12_PASSWORD secrets (see comment in CI.yml); otherwise Xcode creates a new certificate on every build"
+          echo "::error::${msg}"
+          echo "### :x: ${msg}" >> "${GITHUB_STEP_SUMMARY}"
+          exit 1
+        fi
+        if [ "${best_days}" -lt "${WARN_DAYS}" ]; then
+          msg="Development certificate '${best_name}' in APPLE_DEVELOPMENT_P12 expires ${best_end} (${best_days} days). Renew it and update the APPLE_DEVELOPMENT_P12 and APPLE_DEVELOPMENT_P12_PASSWORD secrets (see comment in CI.yml)"
+          echo "::warning::${msg}"
+          echo "### :warning: ${msg}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+
     - run: mkdir ./archives
 
     - name: Store API Key
