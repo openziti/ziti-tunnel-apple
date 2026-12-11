@@ -639,7 +639,22 @@ class TunnelMgr: NSObject {
         }
     }
     
+    /// The user turning the tunnel off. It stays off: a restart or start that was waiting for the tunnel to go down
+    /// (e.g., the user turned it on again while it was going down) is dropped, and a waiting switch to a locked
+    /// configuration still loads it, without starting
     func stopTunnel() {
+        if tunnelRestarting {
+            zLog.info("Tunnel turned off, not starting it again once it's down")
+            tunnelRestarting = false
+            notifyStatusListeners()
+        }
+        if deferredSwitch == true {
+            deferredSwitch = false
+        }
+        stopSession()
+    }
+
+    private func stopSession() {
         (tpm?.connection as? NETunnelProviderSession)?.stopTunnel()
     }
     
@@ -650,7 +665,7 @@ class TunnelMgr: NSObject {
         if self.status != .disconnected {
             zLog.info("Restarting tunnel")
             tunnelRestarting = true
-            stopTunnel()
+            stopSession()
         }
         #endif
     }
