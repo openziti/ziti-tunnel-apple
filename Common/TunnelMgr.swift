@@ -240,11 +240,11 @@ class TunnelMgr: NSObject {
         return ProviderConfig.caBundlePolicy(conf) != nil || ProviderConfig.interceptOnly(conf)
     }
 
-    /// Whether a waiting locked configuration that takes over now restarts the tunnel on it. Not once the tunnel is going
-    /// down (`.disconnecting`, the case this decides): the disconnect loads the locked configuration without starting it,
-    /// so a tunnel the user turned off stays off. A restart the app started is already on its way, and starts the tunnel
-    /// on the locked configuration
-    static func takeoverRestarts(_ status:NEVPNStatus) -> Bool {
+    /// Whether a restart (after a settings or identity change, or a locked configuration's takeover) restarts the tunnel.
+    /// Only a running one: a tunnel going down stays down, as the user may have just turned it off, and the change applies
+    /// at the next start (a takeover's disconnect loads the locked configuration). A restart the app started is already on
+    /// its way. A tunnel without a usable configuration (`.invalid`) never reports the disconnect a restart waits for
+    static func restarts(from status:NEVPNStatus) -> Bool {
         switch status {
         case .connected, .connecting, .reasserting: return true
         default: return false
@@ -397,7 +397,7 @@ class TunnelMgr: NSObject {
                     tmgr.tsChangedCallbacks.forEach { cb in cb(tmgr.status) }
 
                     if switchToLocked {
-                        if TunnelMgr.takeoverRestarts(tmgr.status) {
+                        if TunnelMgr.restarts(from: tmgr.status) {
                             zLog.info("Locked configuration restricts networks or hosting, restarting the tunnel on it")
                             tmgr.restartTunnel()
                         } else {
@@ -662,10 +662,12 @@ class TunnelMgr: NSObject {
         #if targetEnvironment(simulator)
         zLog.info("Simulator ignoring tunnel restart check")
         #else
-        if self.status != .disconnected {
+        if TunnelMgr.restarts(from: status) {
             zLog.info("Restarting tunnel")
             tunnelRestarting = true
             stopSession()
+        } else if status != .disconnected {
+            zLog.info("Tunnel not running, not restarting it")
         }
         #endif
     }

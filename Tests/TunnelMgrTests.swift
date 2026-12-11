@@ -220,16 +220,17 @@ class TunnelMgrTests: XCTestCase {
         XCTAssertFalse(TunnelMgr.interceptOnlyInEffect(true, pendingLocked: false), "the waiting one takes over now, and hosts")
     }
 
-    // a takeover restarts a running tunnel, but never brings back one that is going down. Only .disconnecting reaches the
-    // takeover in practice: ours is still active there, so the locked one waits. Once ours is down the locked one is
-    // preferred and nothing waits. testDisconnectAction covers what happens once it's down
-    func testTakeoverRestarts() {
-        XCTAssertTrue(TunnelMgr.takeoverRestarts(.connected))
-        XCTAssertTrue(TunnelMgr.takeoverRestarts(.connecting))
-        XCTAssertTrue(TunnelMgr.takeoverRestarts(.reasserting))
-        XCTAssertFalse(TunnelMgr.takeoverRestarts(.disconnecting), "the user turned it off")
-        XCTAssertFalse(TunnelMgr.takeoverRestarts(.disconnected))
-        XCTAssertFalse(TunnelMgr.takeoverRestarts(.invalid))
+    // a restart (a settings or identity change, or a takeover) restarts a running tunnel, but never brings back one that is
+    // going down. For a takeover only .disconnecting matters in practice: ours is still active there, so the locked one
+    // waits. Once ours is down the locked one is preferred and nothing waits. testDisconnectAction covers what happens
+    // once it's down
+    func testRestarts() {
+        XCTAssertTrue(TunnelMgr.restarts(from: .connected))
+        XCTAssertTrue(TunnelMgr.restarts(from: .connecting))
+        XCTAssertTrue(TunnelMgr.restarts(from: .reasserting))
+        XCTAssertFalse(TunnelMgr.restarts(from: .disconnecting), "the user turned it off")
+        XCTAssertFalse(TunnelMgr.restarts(from: .disconnected))
+        XCTAssertFalse(TunnelMgr.restarts(from: .invalid), "never reports the disconnect a restart waits for")
     }
 
     // a start while a locked configuration waits runs on the locked one, even before ours is fully down
