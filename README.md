@@ -27,6 +27,8 @@ The tunnel configuration can be installed with a configuration profile. See [doc
 
 An organization's device management can also add networks to the app and restrict adding or removing identities. See [docs/managed-app-config.md](docs/managed-app-config.md). To keep devices on the organization's own networks, see [docs/allowed-networks.md](docs/allowed-networks.md).
 
+For a walkthrough of deploying with an MDM, Jamf Pro included, and checking devices afterwards, see [docs/mdm-deployment.md](docs/mdm-deployment.md).
+
 ## Getting Help
 Please use these community resources for getting help.
 - Read the [docs](https://docs.openziti.io/docs/learn/introduction/)

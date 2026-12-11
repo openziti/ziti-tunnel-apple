@@ -81,6 +81,25 @@ final class ManagedConfigTests: XCTestCase {
         XCTAssertEqual(cfg?.networks.map(\.controllerName), ["ctrl.example.com"])
     }
 
+    // as an MDM form can save fields left blank
+    func testEmptyFieldsAreNotSet() {
+        let jwt = makeNetworkJwt("https://other.example.com:443/")
+        let cfg = config([
+            ["controller": "https://ctrl.example.com", "jwt": "", "provider": "", "type": ""],
+            ["controller": "", "jwt": jwt, "provider": "Okta", "type": "token"],
+            ["controller": "", "jwt": ""],
+            ["controller": " ", "jwt": ""],                                     // blank
+            ["controller": "", "jwt": 5],                                       // wrong field type
+            ["controller": "https://third.example.com", "type": " "]
+        ] as [Any])
+        XCTAssertEqual(cfg?.networks.map(\.controllerName), ["ctrl.example.com", "other.example.com:443", "third.example.com"])
+        XCTAssertEqual(cfg?.networks.first?.hint, Enrollment.Hint())
+        XCTAssertEqual(cfg?.networks[1].source, .jwt(jwt))
+        XCTAssertEqual(cfg?.networks[1].hint, Enrollment.Hint(provider: "Okta", enrollTo: .token))
+        XCTAssertEqual(cfg?.problems, ["Ignoring invalid managed network 3", "Ignoring invalid managed network 4",
+                                       "Ignoring invalid managed network 5"])
+    }
+
     func testNetworksNotAList() {
         XCTAssertEqual(config(["controller": "https://ctrl.example.com"])?.networks, [])
         XCTAssertEqual(config([])?.networks, [])
