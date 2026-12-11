@@ -273,17 +273,26 @@ jobs:
       run: |
         mvers=$(agvtool mvers -terse1)
         app="${{ steps.get_app_info.outputs.apple_id }}"
-        url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${app}&fields[builds]=version&filter[preReleaseVersion.version]=${mvers}&sort=-uploadedDate&limit=1"
+        # the uploaded build itself: it's listed as soon as App Store Connect receives it, so its processing state, not
+        # its presence, says when processing is done
+        url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${app}&filter[preReleaseVersion.version]=${mvers}&filter[version]=${uploaded_build}&fields[builds]=version,processingState&limit=1"
         # up to 45 minutes, with a new token each time: the one from Create App Store Connect Token expires after 20
         for attempt in $(seq 1 90) ; do
-          echo "Waiting for build processing to complete for ${mvers}.${uploaded_build}..."
           bearer=$(ruby jwt.rb ${AUTH_KEY_ISSUER_ID} ${AUTH_KEY_ID} ${api_key_fn})
           # a failed request just means another try
-          latest_build=$(curl -g -s -H "Authorization: Bearer ${bearer}" "${url}" | jq -r '.data[0].attributes.version // empty' || true)
-          if [ "$latest_build" = "$uploaded_build" ] ; then echo "Build processing complete"; exit 0; fi
+          state=$(curl -g -s -H "Authorization: Bearer ${bearer}" "${url}" | jq -r '.data[0].attributes.processingState // empty' || true)
+          echo "Waiting for build processing to complete for ${mvers}.${uploaded_build}: ${state:-not listed yet}"
+          case "${state}" in
+            VALID)
+              echo "Build processing complete"
+              exit 0 ;;
+            FAILED|INVALID)
+              echo "::error::App Store Connect couldn't process build ${mvers}.${uploaded_build} (${state}). Apple emails the reason"
+              exit 1 ;;
+          esac
           sleep 30
         done
-        echo "::error::Build ${mvers}.${uploaded_build} wasn't processed within 45 minutes"
+        echo "::error::Build ${mvers}.${uploaded_build} wasn't processed within 45 minutes (last state: ${state:-not listed})"
         exit 1
 
     - name: Cleanup Keychain
