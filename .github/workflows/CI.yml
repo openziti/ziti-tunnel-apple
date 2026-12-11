@@ -4,19 +4,25 @@ on:
     branches:
       - main
       - alpha
+  # PR runs cover other branches. Push runs on main and alpha draft the release
   push:
+    branches:
+      - main
+      - alpha
+  # to build a branch that has no PR yet
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   test:
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
     - uses: actions/checkout@v7
     - uses: maxim-lobanov/setup-xcode@v1
       with:
-        xcode-version: '26.5'
+        xcode-version: '27.2'
     - name: Run Tests
       run: |
         xcodebuild test \
@@ -28,17 +34,16 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
 
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     # a stuck run would hold the TestFlight queue below for GitHub's 6 hour default
     timeout-minutes: 90
-    # PR runs take App Store Connect's latest build number + 1 and upload it, so runs started together pick the same
-    # number. Queue them per app until the upload is processed. Push runs don't upload and don't wait
+    # PR runs upload to TestFlight. Queue them per app until the upload is processed, so builds reach App Store Connect
+    # in run (and build number) order. Push runs don't upload and don't wait
     concurrency:
       group: ${{ github.event_name == 'pull_request' && format('testflight-{0}', matrix.spec.sdk) || format('build-{0}-{1}', github.run_id, matrix.spec.sdk) }}
       cancel-in-progress: false
       queue: max
     outputs:
-      bundle_version: ${{ steps.configure_versions.outputs.bundle_version }}
       next_bundle_version: ${{ steps.configure_versions.outputs.next_bundle_version }}
       bundle_short_version: ${{ steps.configure_versions.outputs.bundle_short_version }}
     strategy:
@@ -50,7 +55,7 @@ jobs:
     - uses: actions/checkout@v7
     - uses: maxim-lobanov/setup-xcode@v1
       with:
-        xcode-version: '26.5'
+        xcode-version: '27.2'
 
     - name: Store XCConfig
       id: store_xcconfig
@@ -61,11 +66,6 @@ jobs:
         line=$(cat ${xcconfig_fn} | grep ${id_var}) && app_identifier=$(echo ${line##* })
         echo "id_var: ${id_var}; app_identiier: ${app_identifier}"
         echo "app_identifier=${app_identifier}" >> $GITHUB_OUTPUT
-        # the other platform's app, so Configure Versions can keep both apps on the same build number
-        other_id_var=$([[ ${{ matrix.spec.sdk }} == 'macosx' ]] && echo "IOS_APP_IDENTIFIER" || echo "MAC_APP_IDENTIFIER")
-        line=$(cat ${xcconfig_fn} | grep ${other_id_var}) && other_app_identifier=$(echo ${line##* })
-        echo "other_id_var: ${other_id_var}; other_app_identifier: ${other_app_identifier}"
-        echo "other_app_identifier=${other_app_identifier}" >> $GITHUB_OUTPUT
 
     - name: Setup Keychain
       run: |
@@ -77,6 +77,52 @@ jobs:
         security unlock-keychain -p paswsword build.keychain
         security import ./development.p12 -k build.keychain -P ${PASS} -A -t cert -f pkcs12
         security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k paswsword build.keychain
+
+    # Development certificates expire after a year. Once the one in APPLE_DEVELOPMENT_P12 does,
+    # -allowProvisioningUpdates makes Xcode quietly create a new "Created via API" certificate on
+    # every job until the team hits Apple's certificate limit. Warn ahead of time and stop before
+    # archiving once it has expired. To renew: create a new Apple Development certificate in Xcode,
+    # export it with its key from Keychain Access as a .p12, then
+    #   base64 -i dev.p12 | gh secret set APPLE_DEVELOPMENT_P12
+    #   printf %s 'P12_PASSWORD' | base64 | gh secret set APPLE_DEVELOPMENT_P12_PASSWORD
+    # and revoke any "Created via API" development certificates in the developer portal.
+    - name: Check Development Certificate
+      env:
+        WARN_DAYS: 30
+      run: |
+        certs_dir=$(mktemp -d)
+        security find-certificate -a -p -c "Apple Development" build.keychain | \
+          awk -v d="${certs_dir}" '/BEGIN CERT/{n++} n{print > (d "/cert" n ".pem")}'
+        now=$(date +%s)
+        best_days=""
+        best_name=""
+        best_end=""
+        for pem in "${certs_dir}"/*.pem; do
+          [ -f "${pem}" ] || continue
+          name=$(openssl x509 -in "${pem}" -noout -subject -nameopt multiline | awk -F' = ' '/commonName/{print $2}')
+          end=$(openssl x509 -in "${pem}" -noout -enddate | cut -d= -f2)
+          end_s=$(TZ=UTC date -j -f "%b %d %T %Y GMT" "${end}" +%s)
+          days=$(( (end_s - now) / 86400 ))
+          echo "${name}: expires ${end} (${days} days)"
+          if [ -z "${best_days}" ] || [ "${days}" -gt "${best_days}" ]; then
+            best_days=${days}; best_name=${name}; best_end=${end}
+          fi
+        done
+        if [ -z "${best_days}" ]; then
+          echo "::error::No Apple Development certificate found in APPLE_DEVELOPMENT_P12"
+          exit 1
+        fi
+        if [ "${now}" -ge "$(TZ=UTC date -j -f "%b %d %T %Y GMT" "${best_end}" +%s)" ]; then
+          msg="Development certificate '${best_name}' in APPLE_DEVELOPMENT_P12 expired ${best_end}. Renew it and update the APPLE_DEVELOPMENT_P12 and APPLE_DEVELOPMENT_P12_PASSWORD secrets (see comment in CI.yml); otherwise Xcode creates a new certificate on every build"
+          echo "::error::${msg}"
+          echo "### :x: ${msg}" >> "${GITHUB_STEP_SUMMARY}"
+          exit 1
+        fi
+        if [ "${best_days}" -lt "${WARN_DAYS}" ]; then
+          msg="Development certificate '${best_name}' in APPLE_DEVELOPMENT_P12 expires ${best_end} (${best_days} days). Renew it and update the APPLE_DEVELOPMENT_P12 and APPLE_DEVELOPMENT_P12_PASSWORD secrets (see comment in CI.yml)"
+          echo "::warning::${msg}"
+          echo "### :warning: ${msg}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
 
     - run: mkdir ./archives
 
@@ -120,85 +166,26 @@ jobs:
         all_app_info=$(xcrun altool --list-apps --legacy --apiKey ${AUTH_KEY_ID} --apiIssuer ${AUTH_KEY_ISSUER_ID} --output-format json)
         app_id="${{ steps.store_xcconfig.outputs.app_identifier }}"
         app_info=$(echo ${all_app_info} | jq -r --arg APPID ${app_id} '.applications[] | select(.ReservedBundleIdentifier | contains($APPID))')
-        version_number=$(echo ${app_info} | jq -r '."Version Number" // empty')
+        version_number=$(echo ${app_info} | jq '."Version Number"')
         short_version=$(echo ${app_info} | jq '.ShortVersion')
         application=$(echo ${app_info} | jq '.Application')
         apple_id=$(echo ${app_info} | jq '.AppleID')
         team_id=$(echo ${app_info} | jq '.WWDRIdentifier')
-        other_app_id="${{ steps.store_xcconfig.outputs.other_app_identifier }}"
-        other_apple_id=""
-        # an empty identifier would match every app, so skip the lookup and build without syncing to the other app
-        if [[ -n "${other_app_id}" ]]; then
-          other_apple_id=$(echo ${all_app_info} | jq -r --arg APPID "${other_app_id}" 'first(.applications[] | select(.ReservedBundleIdentifier | contains($APPID)) | .AppleID) // empty')
-        fi
-        if [[ -z "${other_apple_id}" ]]; then
-          echo "::warning::No App Store Connect app found for '${other_app_id}'; build numbers won't be synced with it"
-        fi
         echo "version_number=${version_number}" >> $GITHUB_OUTPUT
         echo "short_version=${short_version}" >> $GITHUB_OUTPUT
         echo "application=${application}" >> $GITHUB_OUTPUT
         echo "apple_id=${apple_id}" >> $GITHUB_OUTPUT
-        echo "other_apple_id=${other_apple_id}" >> $GITHUB_OUTPUT
         echo "team_id=${team_id}" >> $GITHUB_OUTPUT
 
     - name: Configure Versions
       id: configure_versions
       env:
-        bearer: "${{ steps.create_acs_token.outputs.bearer }}"
-        # optional repository variable: the lowest build number to use. Set it above both apps' latest builds to
-        # jump them to a chosen number, e.g. `gh variable set MIN_BUILD_NUMBER --body 500`
-        min_build_number: "${{ vars.MIN_BUILD_NUMBER }}"
+        # every job in a run uses the run number, so the macOS and iOS builds (and the release tag) always match
+        next: ${{ github.run_number }}
       run: |
         mvers=$(agvtool mvers -terse1)
-        if [[ -n "${min_build_number}" && ! "${min_build_number}" =~ ^[0-9]+$ ]]; then
-          echo "::error::MIN_BUILD_NUMBER '${min_build_number}' isn't a whole number"
-          exit 1
-        fi
-        # prints the app's latest build number, or nothing if it has no builds. Fails if the request fails or
-        # App Store Connect returns an error, so a bad response can't pass for "no builds"
-        latest_build() {
-          local url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${1}&fields[builds]=version&sort=-uploadedDate&limit=1"
-          local resp
-          resp=$(curl -g -sS -f -H "Authorization: Bearer ${bearer}" "${url}") || {
-            echo "::error::App Store Connect builds request for app ${1} failed" >&2
-            return 1
-          }
-          echo "${resp}" | jq -r 'if (.data | type) == "array" then (.data[0].attributes.version // empty) else error("no data in App Store Connect response: \(.)") end'
-        }
-        app="${{ steps.get_app_info.outputs.apple_id }}"
-        other_app="${{ steps.get_app_info.outputs.other_apple_id }}"
-        acs_vers=$(latest_build ${app})
-        echo "ACS Vers: ${acs_vers}"
-        other_acs_vers=""
-        if [[ -n "${other_app}" ]]; then other_acs_vers=$(latest_build ${other_app}); fi
-        echo "Other App ACS Vers: ${other_acs_vers}"
-        curr=${acs_vers:-${{ steps.get_app_info.outputs.version_number }}}
-        # macOS and iOS share build numbers: start from whichever app is ahead, so an app that falls behind catches up
-        for v in "${curr}" "${other_acs_vers}"; do
-          if [[ -n "${v}" && ! "${v}" =~ ^[0-9]+$ ]]; then
-            echo "::error::Build number '${v}' from App Store Connect isn't a whole number"
-            exit 1
-          fi
-        done
-        if [[ -n "${other_acs_vers}" && ( -z "${curr}" || "${other_acs_vers}" -gt "${curr}" ) ]]; then curr=${other_acs_vers}; fi
-        if [[ -z "${curr}" ]]; then
-          if [[ -z "${min_build_number}" ]]; then
-            echo "::error::Couldn't find a current build number for either app. Set the MIN_BUILD_NUMBER repository variable to choose one"
-            exit 1
-          fi
-          curr=0
-        fi
-        echo "Curr: ${curr}"
-        next=$((${curr}+1))
-        if [[ -n "${min_build_number}" ]]; then
-          if [[ "${min_build_number}" -gt "${next}" ]]; then
-            echo "Raising build number to MIN_BUILD_NUMBER ${min_build_number}"
-            next=${min_build_number}
-          fi
-        fi
-        echo "Bumping version from ${curr} to ${next}"
+        echo "Setting build number to ${next}"
         agvtool new-version -all ${next}
-        echo "bundle_version=${curr}" >> $GITHUB_OUTPUT
         echo "next_bundle_version=${next}" >> $GITHUB_OUTPUT
         echo "bundle_short_version=${mvers}" >> $GITHUB_OUTPUT
 
@@ -243,7 +230,6 @@ jobs:
 
     - name: Validate
       id: validate_app
-      continue-on-error: true
       env:
         SCHEME: ${{ matrix.spec.scheme }}
         AUTH_KEY_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ID }}
@@ -325,7 +311,7 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
-        tag: "${{ needs.build.outputs.bundle_short_version }}.${{ needs.build.outputs.bundle_version }}"
-        name: "v${{ needs.build.outputs.bundle_short_version }}.${{ needs.build.outputs.bundle_version }}"
-        version: "${{ needs.build.outputs.bundle_short_version }}.${{ needs.build.outputs.bundle_version }}"
+        tag: "${{ needs.build.outputs.bundle_short_version }}.${{ github.run_number }}"
+        name: "v${{ needs.build.outputs.bundle_short_version }}.${{ github.run_number }}"
+        version: "${{ needs.build.outputs.bundle_short_version }}.${{ github.run_number }}"
         prerelease: "${{ github.ref  != 'refs/heads/main' }}"
