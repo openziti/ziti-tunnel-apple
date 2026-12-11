@@ -240,14 +240,28 @@ class TunnelMgr: NSObject {
         return ProviderConfig.caBundlePolicy(conf) != nil || ProviderConfig.interceptOnly(conf)
     }
 
-    /// Whether a restart (after a settings or identity change, or a locked configuration's takeover) restarts the tunnel.
-    /// Only a running one: a tunnel going down stays down, as the user may have just turned it off, and the change applies
-    /// at the next start (a takeover's disconnect loads the locked configuration). A restart the app started is already on
-    /// its way. A tunnel without a usable configuration (`.invalid`) never reports the disconnect a restart waits for
-    static func restarts(from status:NEVPNStatus) -> Bool {
+    /// What a restart (after a settings or identity change, or a locked configuration's takeover) does
+    enum RestartAction : Equatable {
+        /// the tunnel is running: stop it, and start it again once it's down
+        case restart
+        /// the app's own restart is taking the tunnel down, and its start picks up the change
+        case inProgress
+        /// the tunnel is going down (the user may have just turned it off), or has no usable configuration (`.invalid`
+        /// never reports the disconnect a restart waits for): the change applies at the next start
+        case notRunning
+        /// the tunnel is down: the change applies at the next start
+        case none
+    }
+
+    /// Only a running tunnel restarts, and a tunnel going down stays down (a takeover's disconnect loads the locked
+    /// configuration). A running tunnel is stopped again even with a restart on its way, so a restart that never saw
+    /// the disconnect can't block later ones
+    static func restartAction(_ status:NEVPNStatus, restarting:Bool) -> RestartAction {
         switch status {
-        case .connected, .connecting, .reasserting: return true
-        default: return false
+        case .connected, .connecting, .reasserting: return .restart
+        case .disconnecting: return restarting ? .inProgress : .notRunning
+        case .invalid: return .notRunning
+        default: return .none
         }
     }
 
@@ -397,12 +411,8 @@ class TunnelMgr: NSObject {
                     tmgr.tsChangedCallbacks.forEach { cb in cb(tmgr.status) }
 
                     if switchToLocked {
-                        if TunnelMgr.restarts(from: tmgr.status) {
-                            zLog.info("Locked configuration restricts networks or hosting, restarting the tunnel on it")
-                            tmgr.restartTunnel()
-                        } else {
-                            zLog.info("Locked configuration restricts networks or hosting, tunnel not running, it applies at the next start")
-                        }
+                        zLog.info("Locked configuration restricts networks or hosting, taking over on a restart")
+                        tmgr.restartTunnel()
                     }
                 } else {
                     completionHandler?(nil, ZitiError("Tunnel preferencecs load fail due to retain scope"))
@@ -662,12 +672,17 @@ class TunnelMgr: NSObject {
         #if targetEnvironment(simulator)
         zLog.info("Simulator ignoring tunnel restart check")
         #else
-        if TunnelMgr.restarts(from: status) {
+        switch TunnelMgr.restartAction(status, restarting: tunnelRestarting) {
+        case .restart:
             zLog.info("Restarting tunnel")
             tunnelRestarting = true
             stopSession()
-        } else if status != .disconnected {
-            zLog.info("Tunnel not running, not restarting it")
+        case .inProgress:
+            zLog.info("Tunnel restart already under way")
+        case .notRunning:
+            zLog.info("Tunnel not running, not restarting it, the change applies at the next start")
+        case .none:
+            break
         }
         #endif
     }
