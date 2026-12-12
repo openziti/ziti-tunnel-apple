@@ -1,6 +1,8 @@
 name: CI
 on:
   pull_request:
+    # labeled: adding the testflight label (see build below) builds and uploads the PR right away
+    types: [ opened, synchronize, reopened, labeled ]
     branches:
       - main
       - alpha
@@ -17,6 +19,8 @@ permissions:
 
 jobs:
   test:
+    # adding any other label to a PR changes nothing to build
+    if: github.event.action != 'labeled' || github.event.label.name == 'testflight'
     runs-on: xcode-27
     steps:
     - uses: actions/checkout@v7
@@ -34,13 +38,16 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
 
   build:
+    # adding any other label to a PR changes nothing to build
+    if: github.event.action != 'labeled' || github.event.label.name == 'testflight'
     runs-on: xcode-27
     # a stuck run would hold the TestFlight queue below for GitHub's 6 hour default
     timeout-minutes: 90
-    # PR runs upload to TestFlight. Queue them per app until the upload is processed, so builds reach App Store Connect
-    # in run (and build number) order. Push runs don't upload and don't wait
+    # Pushes to main (the release builds) upload to App Store Connect, and so do PRs with the testflight label, for
+    # testing unmerged changes in TestFlight. Queue them per app until the upload is processed, so builds reach App Store
+    # Connect in run (and build number) order. Other runs don't upload and don't wait
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && format('testflight-{0}', matrix.spec.sdk) || format('build-{0}-{1}', github.run_id, matrix.spec.sdk) }}
+      group: ${{ ((github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testflight')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && format('testflight-{0}', matrix.spec.sdk) || format('build-{0}-{1}', github.run_id, matrix.spec.sdk) }}
       cancel-in-progress: false
       queue: max
     outputs:
@@ -243,7 +250,7 @@ jobs:
         echo "package_path=${fn}" >> $GITHUB_OUTPUT
 
     - name: Upload
-      if: github.event_name == 'pull_request'
+      if: (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testflight')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
       env:
         AUTH_KEY_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ID }}
         AUTH_KEY_ISSUER_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ISSUER_ID }}
@@ -264,7 +271,7 @@ jobs:
           --type ${type} --apiKey ${AUTH_KEY_ID} --apiIssuer ${AUTH_KEY_ISSUER_ID}
 
     - name: Wait For Build Processing
-      if: github.event_name == 'pull_request'
+      if: (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testflight')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
       env:
         AUTH_KEY_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ID }}
         AUTH_KEY_ISSUER_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ISSUER_ID }}
