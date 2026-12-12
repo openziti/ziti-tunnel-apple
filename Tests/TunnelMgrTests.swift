@@ -220,16 +220,22 @@ class TunnelMgrTests: XCTestCase {
         XCTAssertFalse(TunnelMgr.interceptOnlyInEffect(true, pendingLocked: false), "the waiting one takes over now, and hosts")
     }
 
-    // a takeover restarts a running tunnel, but never brings back one that is going down. Only .disconnecting reaches the
-    // takeover in practice: ours is still active there, so the locked one waits. Once ours is down the locked one is
-    // preferred and nothing waits. testDisconnectAction covers what happens once it's down
-    func testTakeoverRestarts() {
-        XCTAssertTrue(TunnelMgr.takeoverRestarts(.connected))
-        XCTAssertTrue(TunnelMgr.takeoverRestarts(.connecting))
-        XCTAssertTrue(TunnelMgr.takeoverRestarts(.reasserting))
-        XCTAssertFalse(TunnelMgr.takeoverRestarts(.disconnecting), "the user turned it off")
-        XCTAssertFalse(TunnelMgr.takeoverRestarts(.disconnected))
-        XCTAssertFalse(TunnelMgr.takeoverRestarts(.invalid))
+    // a restart (a settings or identity change, or a takeover) restarts a running tunnel, but never brings back one that is
+    // going down. For a takeover only .disconnecting matters in practice: ours is still active there, so the locked one
+    // waits. Once ours is down the locked one is preferred and nothing waits. testDisconnectAction covers what happens
+    // once it's down
+    func testRestartAction() {
+        for restarting in [false, true] {
+            XCTAssertEqual(TunnelMgr.restartAction(.connected, restarting: restarting), .restart)
+            XCTAssertEqual(TunnelMgr.restartAction(.connecting, restarting: restarting), .restart)
+            XCTAssertEqual(TunnelMgr.restartAction(.reasserting, restarting: restarting), .restart)
+            XCTAssertEqual(TunnelMgr.restartAction(.disconnected, restarting: restarting), .none)
+            XCTAssertEqual(TunnelMgr.restartAction(.invalid, restarting: restarting), .notRunning,
+                           "never reports the disconnect a restart waits for")
+        }
+        XCTAssertEqual(TunnelMgr.restartAction(.disconnecting, restarting: false), .notRunning, "the user turned it off")
+        XCTAssertEqual(TunnelMgr.restartAction(.disconnecting, restarting: true), .inProgress,
+                       "the app's own restart starts it again")
     }
 
     // a start while a locked configuration waits runs on the locked one, even before ours is fully down
