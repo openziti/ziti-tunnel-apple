@@ -1,6 +1,8 @@
 name: CI
 on:
   pull_request:
+    # labeled: adding the testflight label (see build below) builds and uploads the PR right away
+    types: [ opened, synchronize, reopened, labeled ]
     branches:
       - main
       - alpha
@@ -17,6 +19,8 @@ permissions:
 
 jobs:
   test:
+    # adding any other label to a PR changes nothing to build
+    if: github.event.action != 'labeled' || github.event.label.name == 'testflight'
     runs-on: xcode-27
     steps:
     - uses: actions/checkout@v7
@@ -34,13 +38,16 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
 
   build:
+    # adding any other label to a PR changes nothing to build
+    if: github.event.action != 'labeled' || github.event.label.name == 'testflight'
     runs-on: xcode-27
     # a stuck run would hold the TestFlight queue below for GitHub's 6 hour default
     timeout-minutes: 90
-    # PR runs upload to TestFlight. Queue them per app until the upload is processed, so builds reach App Store Connect
-    # in run (and build number) order. Push runs don't upload and don't wait
+    # Pushes to main (the release builds) upload to App Store Connect, and so do PRs with the testflight label, for
+    # testing unmerged changes in TestFlight. Queue them per app until the upload is processed, so builds reach App Store
+    # Connect in run (and build number) order. Other runs don't upload and don't wait
     concurrency:
-      group: ${{ github.event_name == 'pull_request' && format('testflight-{0}', matrix.spec.sdk) || format('build-{0}-{1}', github.run_id, matrix.spec.sdk) }}
+      group: ${{ ((github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testflight')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && format('testflight-{0}', matrix.spec.sdk) || format('build-{0}-{1}', github.run_id, matrix.spec.sdk) }}
       cancel-in-progress: false
       queue: max
     outputs:
@@ -243,7 +250,7 @@ jobs:
         echo "package_path=${fn}" >> $GITHUB_OUTPUT
 
     - name: Upload
-      if: github.event_name == 'pull_request'
+      if: (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testflight')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
       env:
         AUTH_KEY_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ID }}
         AUTH_KEY_ISSUER_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ISSUER_ID }}
@@ -264,7 +271,8 @@ jobs:
           --type ${type} --apiKey ${AUTH_KEY_ID} --apiIssuer ${AUTH_KEY_ISSUER_ID}
 
     - name: Wait For Build Processing
-      if: github.event_name == 'pull_request'
+      id: wait_for_processing
+      if: (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'testflight')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
       env:
         AUTH_KEY_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ID }}
         AUTH_KEY_ISSUER_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ISSUER_ID }}
@@ -273,18 +281,82 @@ jobs:
       run: |
         mvers=$(agvtool mvers -terse1)
         app="${{ steps.get_app_info.outputs.apple_id }}"
-        url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${app}&fields[builds]=version&filter[preReleaseVersion.version]=${mvers}&sort=-uploadedDate&limit=1"
+        # the uploaded build itself: it's listed as soon as App Store Connect receives it, so its processing state, not
+        # its presence, says when processing is done
+        url="https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${app}&filter[preReleaseVersion.version]=${mvers}&filter[version]=${uploaded_build}&fields[builds]=version,processingState&limit=1"
         # up to 45 minutes, with a new token each time: the one from Create App Store Connect Token expires after 20
         for attempt in $(seq 1 90) ; do
-          echo "Waiting for build processing to complete for ${mvers}.${uploaded_build}..."
           bearer=$(ruby jwt.rb ${AUTH_KEY_ISSUER_ID} ${AUTH_KEY_ID} ${api_key_fn})
           # a failed request just means another try
-          latest_build=$(curl -g -s -H "Authorization: Bearer ${bearer}" "${url}" | jq -r '.data[0].attributes.version // empty' || true)
-          if [ "$latest_build" = "$uploaded_build" ] ; then echo "Build processing complete"; exit 0; fi
+          resp=$(curl -g -s -H "Authorization: Bearer ${bearer}" "${url}" || true)
+          state=$(echo "${resp}" | jq -r '.data[0].attributes.processingState // empty' 2>/dev/null || true)
+          echo "Waiting for build processing to complete for ${mvers}.${uploaded_build}: ${state:-not listed yet}"
+          case "${state}" in
+            VALID)
+              echo "Build processing complete"
+              echo "build_id=$(echo "${resp}" | jq -r '.data[0].id')" >> $GITHUB_OUTPUT
+              exit 0 ;;
+            FAILED|INVALID)
+              echo "::error::App Store Connect couldn't process build ${mvers}.${uploaded_build} (${state}). Apple emails the reason"
+              exit 1 ;;
+          esac
           sleep 30
         done
-        echo "::error::Build ${mvers}.${uploaded_build} wasn't processed within 45 minutes"
+        echo "::error::Build ${mvers}.${uploaded_build} wasn't processed within 45 minutes (last state: ${state:-not listed})"
         exit 1
+
+    # TestFlight shows this as the build's "What to Test", so testers can tell which PR or commit a build came from.
+    # It's informational: a failure here warns but doesn't fail the build
+    - name: Set What To Test
+      if: steps.wait_for_processing.outputs.build_id != ''
+      env:
+        AUTH_KEY_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ID }}
+        AUTH_KEY_ISSUER_ID: ${{ secrets.APPLE_DEVELOPER_KEY_ISSUER_ID }}
+        api_key_fn: ${{ steps.store_api_key.outputs.api_key_fn }}
+        build_id: ${{ steps.wait_for_processing.outputs.build_id }}
+        release: "${{ steps.configure_versions.outputs.bundle_short_version }}.${{ steps.configure_versions.outputs.next_bundle_version }}"
+        run_url: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        # PR titles and commit messages come from contributors: pass them in the environment, never into the script
+        pr_number: ${{ github.event.pull_request.number }}
+        pr_title: ${{ github.event.pull_request.title }}
+        pr_branch: ${{ github.event.pull_request.head.ref }}
+        pr_sha: ${{ github.event.pull_request.head.sha }}
+        pr_url: ${{ github.event.pull_request.html_url }}
+        ref_name: ${{ github.ref_name }}
+        push_sha: ${{ github.sha }}
+        commit_msg: ${{ github.event.head_commit.message }}
+      run: |
+        if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] ; then
+          notes=$(printf 'PR #%s: %s\nBranch: %s @ %s\n%s' "${pr_number}" "${pr_title}" "${pr_branch}" "${pr_sha:0:7}" "${pr_url}")
+        else
+          notes=$(printf '%s @ %s: %s\nRelease %s' "${ref_name}" "${push_sha:0:7}" "${commit_msg%%$'\n'*}" "${release}")
+        fi
+        notes+=$'\n'"Build log: ${run_url}"
+        echo "${notes}"
+
+        api="https://api.appstoreconnect.apple.com/v1"
+        bearer=$(ruby jwt.rb ${AUTH_KEY_ISSUER_ID} ${AUTH_KEY_ID} ${api_key_fn})
+        # update the build's en-US notes if it already has them, otherwise add them
+        loc_id=$( (curl -g -s -H "Authorization: Bearer ${bearer}" "${api}/builds/${build_id}/betaBuildLocalizations" | \
+          jq -r '.data[] | select(.attributes.locale == "en-US") | .id') 2>/dev/null | head -1 || true)
+        if [ -n "${loc_id}" ] ; then
+          method=PATCH
+          url="${api}/betaBuildLocalizations/${loc_id}"
+          body=$(jq -n --arg id "${loc_id}" --arg notes "${notes}" \
+            '{data: {type: "betaBuildLocalizations", id: $id, attributes: {whatsNew: $notes}}}')
+        else
+          method=POST
+          url="${api}/betaBuildLocalizations"
+          body=$(jq -n --arg build "${build_id}" --arg notes "${notes}" \
+            '{data: {type: "betaBuildLocalizations", attributes: {locale: "en-US", whatsNew: $notes},
+                     relationships: {build: {data: {type: "builds", id: $build}}}}}')
+        fi
+        status=$(curl -g -s -o resp.json -w '%{http_code}' -X ${method} -H "Authorization: Bearer ${bearer}" \
+          -H "Content-Type: application/json" -d "${body}" "${url}" || true)
+        case "${status}" in
+          2??) echo "Set What to Test" ;;
+          *) echo "::warning::Couldn't set What to Test on build ${release} (HTTP ${status})"; cat resp.json || true ;;
+        esac
 
     - name: Cleanup Keychain
       if: always()
