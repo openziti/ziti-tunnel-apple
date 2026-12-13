@@ -24,7 +24,7 @@ class StatusCell: UITableViewCell {
     @IBOutlet weak var connectStatus: UILabel!
     @IBOutlet weak var connectSwitch: UISwitch!
     weak var tvc:TableViewController?
-    
+
     func tunnelStatusDidChange(_ status: NEVPNStatus) {
         switch status {
         case .connecting:
@@ -52,10 +52,6 @@ class StatusCell: UITableViewCell {
             connectStatus.text = "Unknown"
             connectSwitch.isOn = false
         }
-        tvc?.tableView.reloadData()
-        tvc?.ivc?.tableView.reloadData()
-        // its service type says when it isn't hosted, which a configuration change can switch
-        tvc?.ivc?.serviceVc?.tableView.reloadData()
     }
     
     @IBAction func connectSwitchChanged(_ sender: Any) {
@@ -97,6 +93,7 @@ class TableViewController: UITableViewController, UIDocumentPickerDelegate, MFMa
     }
     var zidStore:ZitiIdentityStore { return tunnelMgr.zidStore }
     weak var ivc:IdentityViewController?
+    private weak var statusCell:StatusCell?
     var enrollingIds:[ZitiIdentity] = []
     private(set) var managedConfig:ManagedConfig?
     private var restrictionsShared = false
@@ -118,6 +115,14 @@ class TableViewController: UITableViewController, UIDocumentPickerDelegate, MFMa
         present(nav, animated: true)
     }
 
+    private func tunnelStatusDidChange(_ status:NEVPNStatus) {
+        statusCell?.tunnelStatusDidChange(status)
+        tableView.reloadData()
+        ivc?.tableView.reloadData()
+        // its service type says when it isn't hosted, which a configuration change can switch
+        ivc?.serviceVc?.tableView.reloadData()
+    }
+
     func loadTunnelConfig(createIfMissing:Bool = true) {
         tunnelMgr.loadFromPreferences(TableViewController.providerBundleIdentifier, createIfMissing: createIfMissing) { tpm, error in
             DispatchQueue.main.async {
@@ -133,7 +138,10 @@ class TableViewController: UITableViewController, UIDocumentPickerDelegate, MFMa
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "GETTING_STARTED_CELL")
         
         sc.delegate = self
-        
+
+        // once: each change reloads the tables, which ask for the status cell again
+        tunnelMgr.tsChangedCallbacks.append { [weak self] in self?.tunnelStatusDidChange($0) }
+
         // watch for new URLs
         NotificationCenter.default.addObserver(self, selector: #selector(self.onNewUrlNotification(_:)), name: NSNotification.Name(rawValue: "NewURL"), object: nil)
 
@@ -287,7 +295,11 @@ class TableViewController: UITableViewController, UIDocumentPickerDelegate, MFMa
             cell = tableView.dequeueReusableCell(withIdentifier: "STATUS_CELL", for: indexPath)
             if let statusCell = cell as? StatusCell {
                 statusCell.tvc = self
-                tunnelMgr.tsChangedCallbacks.append(statusCell.tunnelStatusDidChange)
+                if self.statusCell !== statusCell {
+                    // a new cell shows the current status rather than the storyboard's until the next change
+                    self.statusCell = statusCell
+                    statusCell.tunnelStatusDidChange(tunnelMgr.status)
+                }
             }
         } else if indexPath.section == 1 {
             if indexPath.row == zids.count {

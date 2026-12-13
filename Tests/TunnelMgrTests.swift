@@ -184,6 +184,71 @@ class TunnelMgrTests: XCTestCase {
         XCTAssertTrue(TunnelMgr.lockedPendingTakesOverNow([restrictingNotABool, ours], ours, bid))
     }
 
+    // the labels follow the waiting locked configuration that takes over now, in both directions
+    func testLockedPendingInterceptOnly() {
+        let fp = String(repeating: "ab", count: 32)
+        let ours = makeManager(bid, "ours", interceptOnly: true)
+        let interceptOnly = makeManager(bid, "interceptOnly", locked: true, interceptOnly: true)
+        let notABool = makeManager(bid, "notABool", locked: true, interceptOnly: "bogus")
+        let restricting = makeManager(bid, "restricting", locked: true, allowedCAs: [fp])
+        let locked = makeManager(bid, "locked", locked: true)
+        XCTAssertEqual(TunnelMgr.lockedPendingInterceptOnly([interceptOnly, ours], ours, bid), true)
+        XCTAssertEqual(TunnelMgr.lockedPendingInterceptOnly([notABool, ours], ours, bid), true, "not a boolean reads as on")
+        XCTAssertEqual(TunnelMgr.lockedPendingInterceptOnly([restricting, ours], ours, bid), false,
+                       "takes over now and hosts, whatever ours says")
+        XCTAssertEqual(TunnelMgr.lockedPendingInterceptOnly([ours, restricting, interceptOnly], ours, bid), false,
+                       "the switch loads the first locked one, which hosts")
+        XCTAssertNil(TunnelMgr.lockedPendingInterceptOnly([locked, ours], ours, bid), "waits for a disconnect, ours applies until then")
+        XCTAssertNil(TunnelMgr.lockedPendingInterceptOnly([interceptOnly, ours], interceptOnly, bid), "already in use")
+        XCTAssertNil(TunnelMgr.lockedPendingInterceptOnly([ours], ours, bid))
+    }
+
+    func testLockedPendingInterceptOnly_ignoresUnusableOrOther() {
+        let ours = makeManager(bid, "ours")
+        let invalid = makeManager(bid, "invalid")
+        (invalid.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration =
+            [ProviderConfig.LOCKED_KEY: true, ProviderConfig.INTERCEPT_ONLY_KEY: true]
+        let other = makeManager("org.example.other", "other", locked: true, interceptOnly: true)
+        XCTAssertNil(TunnelMgr.lockedPendingInterceptOnly([invalid, ours], ours, bid))
+        XCTAssertNil(TunnelMgr.lockedPendingInterceptOnly([other, ours], ours, bid))
+    }
+
+    func testInterceptOnlyInEffect() {
+        XCTAssertFalse(TunnelMgr.interceptOnlyInEffect(false, pendingLocked: nil))
+        XCTAssertTrue(TunnelMgr.interceptOnlyInEffect(true, pendingLocked: nil))
+        XCTAssertTrue(TunnelMgr.interceptOnlyInEffect(false, pendingLocked: true), "the waiting one takes over now")
+        XCTAssertFalse(TunnelMgr.interceptOnlyInEffect(true, pendingLocked: false), "the waiting one takes over now, and hosts")
+    }
+
+    // a restart (a settings or identity change, or a takeover) restarts a running tunnel, but never brings back one that is
+    // going down. For a takeover only .disconnecting matters in practice: ours is still active there, so the locked one
+    // waits. Once ours is down the locked one is preferred and nothing waits. testDisconnectAction covers what happens
+    // once it's down
+    func testRestartAction() {
+        for restarting in [false, true] {
+            XCTAssertEqual(TunnelMgr.restartAction(.connected, restarting: restarting), .restart)
+            XCTAssertEqual(TunnelMgr.restartAction(.connecting, restarting: restarting), .restart)
+            XCTAssertEqual(TunnelMgr.restartAction(.reasserting, restarting: restarting), .restart)
+            XCTAssertEqual(TunnelMgr.restartAction(.disconnected, restarting: restarting), .none)
+            XCTAssertEqual(TunnelMgr.restartAction(.invalid, restarting: restarting), .notRunning,
+                           "never reports the disconnect a restart waits for")
+        }
+        XCTAssertEqual(TunnelMgr.restartAction(.disconnecting, restarting: false), .notRunning, "the user turned it off")
+        XCTAssertEqual(TunnelMgr.restartAction(.disconnecting, restarting: true), .inProgress,
+                       "the app's own restart starts it again")
+    }
+
+    // a start while a locked configuration waits runs on the locked one, even before ours is fully down
+    func testLockedStart() {
+        XCTAssertEqual(TunnelMgr.lockedStart(lockedPending: true, .disconnected), .switchNow)
+        XCTAssertEqual(TunnelMgr.lockedStart(lockedPending: true, .disconnecting), .switchOnceDown,
+                       "turned back on while going down")
+        XCTAssertEqual(TunnelMgr.lockedStart(lockedPending: true, .connected), .none)
+        XCTAssertEqual(TunnelMgr.lockedStart(lockedPending: true, .invalid), .none)
+        XCTAssertEqual(TunnelMgr.lockedStart(lockedPending: false, .disconnected), .none)
+        XCTAssertEqual(TunnelMgr.lockedStart(lockedPending: false, .disconnecting), .none)
+    }
+
     func testLockedPendingTakesOverNow_ignoresUnusableOrUnlocked() {
         let ours = makeManager(bid, "ours")
         let unlocked = makeManager(bid, "unlocked", interceptOnly: true)
