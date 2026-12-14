@@ -36,7 +36,7 @@ Set `locked` to keep users from changing the tunnel settings. A locked profile c
 - restrict identities to your networks with `allowedCAs` ([allowed-networks.md](allowed-networks.md));
 - keep devices from hosting services with `interceptOnly`.
 
-A locked profile that sets `allowedCAs` or `interceptOnly` takes over right away, briefly disconnecting a connected tunnel. Other locked profiles take over the next time the tunnel disconnects. See [Locked configurations](configuration-profiles.md#locked-configurations).
+A locked profile that sets `allowedCAs` or `interceptOnly` takes over right away, briefly disconnecting a connected tunnel. On iOS, installing it turns the connected tunnel off, and the tunnel connects on the locked configuration when it's next turned on. Other locked profiles take over the next time the tunnel disconnects. See [Locked configurations](configuration-profiles.md#locked-configurations).
 
 ## 3. App configuration
 
