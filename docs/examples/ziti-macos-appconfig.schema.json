@@ -1,0 +1,60 @@
+{
+  "title": "Ziti Desktop Edge (io.netfoundry.ZitiPacketTunnel)",
+  "description": "Networks to join, and whether users can add or remove identities. See docs/managed-app-config.md.",
+  "properties": {
+    "networks": {
+      "title": "Networks",
+      "description": "Networks the app adds an identity for, waiting to enroll. Set either a controller URL or a network JWT in each.",
+      "property_order": 10,
+      "type": "array",
+      "items": {
+        "title": "Network",
+        "type": "object",
+        "properties": {
+          "controller": {
+            "title": "Controller URL",
+            "description": "https only, e.g. https://ctrl.example.com:443. Leave empty when using a network JWT.",
+            "property_order": 10,
+            "type": "string"
+          },
+          "jwt": {
+            "title": "Network JWT",
+            "description": "A network JWT, not a one-time enrollment token. Leave empty when using a controller URL.",
+            "property_order": 20,
+            "type": "string"
+          },
+          "provider": {
+            "title": "Identity provider",
+            "description": "Name of the identity provider to enroll with. Leave empty to let users choose.",
+            "property_order": 30,
+            "type": "string"
+          },
+          "type": {
+            "title": "Enrollment type",
+            "description": "Leave unset to let users choose.",
+            "property_order": 40,
+            "type": "string",
+            "enum": ["cert", "token"],
+            "options": {
+              "enum_titles": ["Device Certificate", "User Session"]
+            }
+          }
+        }
+      }
+    },
+    "disableAddIdentity": {
+      "title": "Turn off adding identities",
+      "description": "Users can't add identities. Identities for the networks above are still added.",
+      "property_order": 20,
+      "type": "boolean",
+      "default": false
+    },
+    "disableRemoveIdentity": {
+      "title": "Turn off removing identities",
+      "description": "Users can't remove identities on the controllers of the networks above. Other identities stay removable.",
+      "property_order": 30,
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

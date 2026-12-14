@@ -37,8 +37,13 @@ struct EnrollmentLink : Equatable {
         self.init(controller: value("controller"), jwt: value("jwt"), provider: value("provider"), type: value("type"))
     }
 
-    /// The link's fields, validated the same way wherever they come from (e.g., managed app configuration)
+    /// The link's fields, validated the same way wherever they come from (e.g., managed app configuration). A blank field
+    /// is the same as a missing one, as MDM forms can save a field left empty (and a link can carry `provider=`)
     init?(controller:String?, jwt:String?, provider:String?, type:String?) {
+        let given = { (field:String?) in
+            field.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        }
+        let (controller, jwt, provider, type) = (given(controller), given(jwt), given(provider), given(type))
         switch (controller, jwt) {
         case (let ctrl?, nil):
             guard let ctrlUrl = EnrollmentLink.controllerURL(ctrl) else { return nil }

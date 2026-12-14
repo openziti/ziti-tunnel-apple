@@ -410,6 +410,8 @@ class IdentityViewController: UITableViewController, MFMailComposeViewController
         if let zid = self.zid {
             zid.enabled = enabled
             self.zid = tvc?.zidStore.update(zid, [.Enabled])
+            // the identity changed in place, which doesn't set the list the report follows
+            StatusSummary.reportChanged()
             tableView.reloadData()
             tvc?.tunnelMgr.sendEnabledMessage(zid) { code in
                 zLog.info("Completion response for Set Enabled \(zid.isEnabled) for \(zid.name):\(zid.id), with code \(code)")
@@ -551,6 +553,8 @@ class IdentityViewController: UITableViewController, MFMailComposeViewController
 
         if !idChanged {
             self.zid = zidStore.update(zid, [.Enabled, .Enrolled, .CZitiIdentity, .EnrollTo, .EnrollProvider, .Mfa])
+            // the identity changed in place, which doesn't set the list the report follows
+            StatusSummary.reportChanged()
         } else if let indx = tvc?.zids.firstIndex(where: { $0.id == tempId }) {
             tvc?.zids[indx] = zid
         }

@@ -156,4 +156,164 @@ final class StatusSummaryTests: XCTestCase {
         XCTAssertFalse(StatusSummary.canDump(.disconnected))
         XCTAssertFalse(StatusSummary.canDump(.invalid))
     }
+
+    private func report(_ config:ProviderConfigDict?, lockedPending:Bool = false, pendingLocked:CABundlePolicy? = nil,
+                        managedConfig:ManagedConfig? = nil, _ zids:[ZitiIdentity] = [],
+                        status:NEVPNStatus = .connected) -> [String: Any] {
+        return StatusSummary.report(version: "v", status: status, config: config, lockedPending: lockedPending,
+                                    pendingLocked: pendingLocked, managedConfig: managedConfig, zids: zids)
+    }
+
+    /// A valid locked configuration with these settings added
+    private func locked(_ settings:ProviderConfigDict = [:]) -> ProviderConfigDict {
+        var config = ProviderConfig().createDictionary()
+        config[ProviderConfig.LOCKED_KEY] = true
+        settings.forEach { config[$0.key] = $0.value }
+        return config
+    }
+
+    private var rootAPolicy:CABundlePolicy {
+        return CABundlePolicy([CABundlePolicy.fingerprint(CABundlePolicy.certificates(CAFixtures.rootA)!.first!)])
+    }
+
+    func testReport_unmanaged() {
+        let zid = makeIdentity(id: "p", ztAPI: "https://p.example.com", name: "personal", enrolled: true, enabled: true)
+        let report = StatusSummary.report(version: "2.61 (1)", status: .disconnected, config: nil, lockedPending: false,
+                                          pendingLocked: nil, managedConfig: nil, zids: [zid])
+        XCTAssertEqual(report as NSDictionary, [
+            "version": "2.61 (1)", "tunnelStatus": "Disconnected", "tunnelSettings": "none", "lockedPending": false,
+            "interceptOnly": false, "identities": 1, "identitiesEnrolled": 1, "identitiesEnabled": 1] as NSDictionary)
+    }
+
+    // the organization's networks are listed by controller, without identity names; the user's own identities are counted
+    func testReport_managed() {
+        let config = locked([ProviderConfig.INTERCEPT_ONLY_KEY: true, ProviderConfig.ALLOWED_CAS_KEY: Array(rootAPolicy.fingerprints)])
+        let managedConfig = ManagedConfig([ManagedConfig.NETWORKS_KEY: [["controller": "https://a.example.com"],
+                                                                        ["controller": "https://c.example.com"],
+                                                                        ["controller": "https://none-yet.example.com"]],
+                                           ManagedConfig.DISABLE_ADD_IDENTITY_KEY: true])
+        let allowed = makeIdentity(id: "a", ztAPI: "https://a.example.com", name: "work", enrolled: true, enabled: true)
+        allowed.czid?.ca = CAFixtures.rootA
+        let blocked = makeIdentity(id: "c", ztAPI: "https://c.example.com", name: "other work", enrolled: true, enabled: false)
+        blocked.czid?.ca = CAFixtures.rootB
+        let pending = makeIdentity(id: "c2", ztAPI: "https://c.example.com", name: "pending work")
+        let personal = makeIdentity(id: "p", ztAPI: "https://p.example.com", name: "personal", enrolled: true, enabled: true)
+        personal.czid?.ca = CAFixtures.rootB
+
+        let report = self.report(config, managedConfig: managedConfig, [allowed, blocked, pending, personal])
+        XCTAssertEqual(report as NSDictionary, [
+            "version": "v", "tunnelStatus": "Connected", "tunnelSettings": "locked", "lockedPending": false,
+            "interceptOnly": true, "allowedCACount": 1,
+            "identities": 4, "identitiesEnrolled": 3, "identitiesEnabled": 2, "identitiesBlocked": 2,
+            "managedNetworks": 3, "disableAddIdentity": true, "disableRemoveIdentity": false,
+            "managedIdentities": [
+                ["controller": "https://a.example.com", "enrolled": true, "enabled": true, "blocked": false],
+                ["controller": "https://c.example.com", "enrolled": true, "enabled": false, "blocked": true],
+                ["controller": "https://c.example.com", "enrolled": false, "enabled": false, "blocked": false]]
+        ] as NSDictionary)
+        XCTAssertNotNil(try? PropertyListSerialization.data(fromPropertyList: report, format: .xml, options: 0),
+                        "plist types only, for the file and managed app feedback")
+    }
+
+    // matched by the network recorded for it, after its controllers changed
+    func testReport_managedByRecordedNetwork() {
+        let managedConfig = ManagedConfig([ManagedConfig.NETWORKS_KEY: [["controller": "https://a.example.com"]]])
+        let zid = makeIdentity(id: "a", ztAPI: "https://a2.example.com", name: "work", enrolled: true, enabled: true)
+        zid.managedController = "https://a.example.com"
+        let listed = report(nil, managedConfig: managedConfig, [zid])["managedIdentities"] as? [[String: Any]]
+        XCTAssertEqual(listed?.first?["controller"] as? String, "https://a.example.com")
+    }
+
+    func testReport_restrictionsOnly() {
+        let report = self.report(nil, managedConfig: ManagedConfig([ManagedConfig.DISABLE_REMOVE_IDENTITY_KEY: true]))
+        XCTAssertEqual(report["managedNetworks"] as? Int, 0)
+        XCTAssertEqual(report["disableRemoveIdentity"] as? Bool, true)
+        XCTAssertEqual((report["managedIdentities"] as? [Any])?.count, 0)
+    }
+
+    func testReport_editableSettings() {
+        let report = self.report([:], status: .connecting)
+        XCTAssertEqual(report["tunnelSettings"] as? String, "editable")
+        XCTAssertEqual(report["tunnelStatus"] as? String, "Connecting")
+        XCTAssertNil(report["allowedCACount"])
+        XCTAssertNil(report["identitiesBlocked"])
+        XCTAssertNil(report["allowedCAsIgnored"])
+        XCTAssertNil(report["managedIdentities"])
+    }
+
+    // the app ignores allowedCAs in settings that aren't locked, and an admin should see that
+    func testReport_allowedCAsIgnoredUnlessLocked() {
+        let blocked = makeIdentity(id: "b", ztAPI: "https://b.example.com", name: "b", enrolled: true, enabled: true)
+        blocked.czid?.ca = CAFixtures.rootB
+        let report = self.report([ProviderConfig.ALLOWED_CAS_KEY: Array(rootAPolicy.fingerprints)], [blocked])
+        XCTAssertEqual(report["allowedCAsIgnored"] as? Bool, true)
+        XCTAssertNil(report["allowedCACount"])
+        XCTAssertNil(report["identitiesBlocked"])
+        XCTAssertNil(self.report(locked([ProviderConfig.ALLOWED_CAS_KEY: Array(rootAPolicy.fingerprints)]))["allowedCAsIgnored"])
+    }
+
+    // the app uses an invalid locked configuration only when there's no other, and the tunnel can't start on it
+    func testReport_invalidLockedSettings() {
+        XCTAssertEqual(report([ProviderConfig.LOCKED_KEY: true])["tunnelSettings"] as? String, "invalid")
+        XCTAssertEqual(report(locked([ProviderConfig.MTU_KEY: "abc"]))["tunnelSettings"] as? String, "invalid")
+        XCTAssertEqual(report(locked())["tunnelSettings"] as? String, "locked")
+    }
+
+    // a waiting locked configuration's policy applies already, as in the app; the settings are still the loaded ones
+    func testReport_waitingLockedPolicy() {
+        let blocked = makeIdentity(id: "b", ztAPI: "https://b.example.com", name: "b", enrolled: true, enabled: true)
+        blocked.czid?.ca = CAFixtures.rootB
+        let pending = makeIdentity(id: "p", ztAPI: "https://p.example.com", name: "p")
+        pending.czid?.ca = CAFixtures.rootB
+        let report = self.report([:], lockedPending: true, pendingLocked: rootAPolicy, [blocked, pending])
+        XCTAssertEqual(report["tunnelSettings"] as? String, "editable")
+        XCTAssertEqual(report["lockedPending"] as? Bool, true)
+        XCTAssertEqual(report["allowedCACount"] as? Int, 1)
+        XCTAssertEqual(report["identitiesBlocked"] as? Int, 1, "only enrolled identities are blocked")
+    }
+
+    func testReport_interceptOnlyValues() {
+        XCTAssertEqual(report(locked([ProviderConfig.INTERCEPT_ONLY_KEY: "yes"]))["interceptOnly"] as? Bool, true)
+        XCTAssertEqual(report(locked([ProviderConfig.INTERCEPT_ONLY_KEY: "garbage"]))["interceptOnly"] as? Bool, true,
+                       "a value that isn't a boolean counts as true")
+        XCTAssertEqual(report(locked([ProviderConfig.INTERCEPT_ONLY_KEY: false]))["interceptOnly"] as? Bool, false)
+    }
+
+    func testReport_statuses() {
+        XCTAssertEqual(report(nil, status: .reasserting)["tunnelStatus"] as? String, "Reasserting")
+        XCTAssertEqual(report(nil, status: .invalid)["tunnelStatus"] as? String, "Invalid")
+    }
+
+    func testChangedReport() {
+        let now = Date(timeIntervalSince1970: 1000)
+        let first = report(nil)
+        let dated = StatusSummary.changedReport(first, last: nil, now: now)
+        XCTAssertEqual(dated?["updated"] as? Date, now, "the first report is always written")
+        XCTAssertEqual(dated?["tunnelSettings"] as? String, "none")
+        XCTAssertNil(StatusSummary.changedReport(report(nil), last: first as NSDictionary, now: now),
+                     "an unchanged report isn't written again, whatever the time")
+        XCTAssertNotNil(StatusSummary.changedReport(report([:]), last: first as NSDictionary, now: now))
+    }
+
+    func testSave() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent(StatusSummary.REPORT_FILE)
+        let dated = StatusSummary.changedReport(report(locked()), last: nil, now: Date(timeIntervalSince1970: 1000))!
+
+        XCTAssertTrue(StatusSummary.save(dated, to: url))
+        let read = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? NSDictionary
+        XCTAssertEqual(read, dated as NSDictionary)
+        XCTAssertFalse(StatusSummary.save(dated, to: dir.appendingPathComponent("missing/status.plist")))
+    }
+
+    func testTextUsesWaitingLockedPolicy() {
+        let blocked = makeIdentity(id: "b", ztAPI: "https://b.example.com", name: "b", enrolled: true, enabled: true)
+        blocked.czid?.ca = CAFixtures.rootB
+        let text = StatusSummary.text(version: "v", status: .connected, config: [:], pendingLocked: rootAPolicy,
+                                      managedConfig: nil, zids: [blocked])
+        XCTAssertTrue(text.contains("Allowed CAs: 1, from the waiting locked settings\n"))
+        XCTAssertTrue(text.contains("  Blocked: "))
+    }
 }

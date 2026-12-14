@@ -25,7 +25,7 @@ Each `networks` entry uses the same fields as a `ziti://enroll` link:
 | `provider` | string | Name of the identity provider to enroll with, if the network offers it |
 | `type` | string | `cert` (Device Certificate) or `token` (User Session) |
 
-Set exactly one of `controller` and `jwt` in each entry. Without `provider` or `type`, users choose them when they enroll, as they would for a network they added themselves.
+Set exactly one of `controller` and `jwt` in each entry. A blank field counts as not set, as it does in a link. Without `provider` or `type`, users choose them when they enroll, as they would for a network they added themselves.
 
 An invalid entry is skipped, and the other entries still apply. If two entries are for the same controller (host and port), the first one is used. A restriction that isn't a valid boolean counts as `true`, so a mistake doesn't lift it. Each of these is logged, and the snapshot says how many there were.
 

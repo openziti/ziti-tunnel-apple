@@ -737,6 +737,7 @@ class ViewController: NSViewController, NSTextFieldDelegate {
         managedConfig = config
         config?.problems.forEach { zLog.warn($0) }
         zLog.info("Managed configuration: \(config?.description ?? "none")")
+        StatusSummary.reportChanged()
         
         let selected = selectedIdentity
         if let config = config, zids.insertManaged(config, zidStore) > 0 {
